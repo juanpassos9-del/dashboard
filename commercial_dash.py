@@ -11000,6 +11000,130 @@ def render_resumo_daily_analysis():
     st.caption("Movimentos comparados ao fechamento anterior disponível. Moedas 24/7 podem usar base móvel de 24h; diferenças de horário, sintéticos e bases limitam comparações. Correlação não comprova causalidade.")
 
 
+@st.cache_data(ttl=20, show_spinner=False)
+def _fetch_resumo_crypto_rest_cached():
+    from execution.cryptodash import fetch_cryptodash_quotes
+    from execution.summary_crypto_quotes import SUMMARY_CRYPTO_ASSETS
+
+    return fetch_cryptodash_quotes(assets=list(SUMMARY_CRYPTO_ASSETS))
+
+
+@st.fragment(run_every=5)
+def render_resumo_crypto_panel():
+    from execution.summary_crypto_quotes import (
+        SUMMARY_CRYPTO_ASSETS,
+        SUMMARY_CRYPTO_LABELS,
+        resolve_summary_crypto_quotes,
+        summary_crypto_subscriptions,
+    )
+
+    st.markdown("#### Cripto · cotações e regime")
+    hub = get_cryptodash_realtime_hub()
+    hub.configure_group("resumo_crypto", summary_crypto_subscriptions())
+    quotes = resolve_summary_crypto_quotes(hub.latest_quotes())
+    if len(quotes) < len(SUMMARY_CRYPTO_ASSETS):
+        try:
+            payload = _fetch_resumo_crypto_rest_cached() or {}
+            quotes = resolve_summary_crypto_quotes(hub.latest_quotes(), payload.get("quotes") or [])
+        except Exception:
+            pass
+
+    cards = []
+    for asset in SUMMARY_CRYPTO_ASSETS:
+        quote = quotes.get(asset) or {}
+        try:
+            price = float(quote.get("price"))
+            change = float(quote.get("change_pct_24h")) if quote.get("change_pct_24h") is not None else None
+            if not math.isfinite(price) or price <= 0:
+                price = None
+        except (TypeError, ValueError, OverflowError):
+            price, change = None, None
+        source = str(quote.get("source") or "Aguardando cotação")
+        age = quote.get("age_seconds")
+        try:
+            age_text = f"{int(float(age))}s" if age is not None else "idade n/d"
+        except (TypeError, ValueError, OverflowError):
+            age_text = "idade n/d"
+        direction = "positive" if change is not None and change >= 0 else "negative" if change is not None else "neutral"
+        price_text = f"US$ {price:,.4f}" if price is not None and price < 1 else f"US$ {price:,.2f}" if price is not None else "—"
+        change_text = f"{change:+.2f}% · 24h" if change is not None else "variação indisponível"
+        live_label = f"AO VIVO · {quote.get('exchange')}" if quote.get("is_realtime") else "FALLBACK · REST" if quote else "CONECTANDO"
+        cards.append(
+            f"<article class='resumo-crypto-tile {direction}'>"
+            f"<div class='resumo-crypto-top'><b>{html.escape(asset)}</b><span>{html.escape(live_label)}</span></div>"
+            f"<div class='resumo-crypto-name'>{html.escape(SUMMARY_CRYPTO_LABELS[asset])}</div>"
+            f"<div class='resumo-crypto-price'>{price_text}</div>"
+            f"<div class='resumo-crypto-change'>{change_text}</div>"
+            f"<div class='resumo-crypto-source'>{html.escape(source)} · {html.escape(age_text)}</div>"
+            "</article>"
+        )
+    st.markdown("""
+    <style>
+      .resumo-crypto-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin:8px 0 14px}
+      .resumo-crypto-tile{min-width:0;border:1px solid #263444;border-radius:6px;background:#101720;padding:11px 12px;overflow:hidden}
+      .resumo-crypto-top{display:flex;justify-content:space-between;align-items:center;gap:6px}
+      .resumo-crypto-top b{font-size:.86rem;color:#f8fafc}
+      .resumo-crypto-top span{font-size:.54rem;font-weight:800;color:#6fcfb1;white-space:nowrap}
+      .resumo-crypto-name{color:#91a0b2;font-size:.66rem;margin-top:2px}
+      .resumo-crypto-price{font-size:1.05rem;font-weight:850;color:#f8fafc;margin-top:9px;font-variant-numeric:tabular-nums}
+      .resumo-crypto-change{font-size:.72rem;font-weight:800;margin-top:3px}
+      .resumo-crypto-tile.positive .resumo-crypto-change{color:#20c997}
+      .resumo-crypto-tile.negative .resumo-crypto-change{color:#f05d68}
+      .resumo-crypto-tile.neutral .resumo-crypto-change{color:#94a3b8}
+      .resumo-crypto-source{font-size:.56rem;color:#8190a2;margin-top:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .resumo-crypto-intel{border:1px solid #293748;border-radius:6px;background:#0d131b;padding:13px;margin:8px 0}
+      .resumo-crypto-action{font-size:.88rem;font-weight:900;color:#f3c969}
+      .resumo-crypto-regime{color:#e6edf5;font-weight:750;margin-top:4px}
+      .resumo-crypto-muted{color:#91a0b2;font-size:.72rem;line-height:1.45;margin-top:5px}
+      @media(max-width:900px){.resumo-crypto-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+    </style>
+    """, unsafe_allow_html=True)
+    st.markdown(f"<div class='resumo-crypto-grid'>{''.join(cards)}</div>", unsafe_allow_html=True)
+    st.caption("Binance/OKX WebSocket spot priorizados; REST do CryptoDash como fallback. Variação móvel de 24h, sem misturar com fechamento de mercado tradicional.")
+
+    onchain_key = "resumo_onchain_payload"
+    if st.button("Carregar regime cripto e on-chain do BTC", key="resumo_load_onchain", type="secondary"):
+        with st.spinner("Atualizando regime e métricas on-chain..."):
+            try:
+                st.session_state[onchain_key] = load_crypto_terminal_payload(0)
+                st.session_state["resumo_onchain_error"] = ""
+            except Exception as exc:
+                st.session_state["resumo_onchain_error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+    if st.session_state.get("resumo_onchain_error"):
+        st.warning(f"Regime/on-chain indisponível: {st.session_state['resumo_onchain_error']}")
+    payload = st.session_state.get(onchain_key)
+    if payload:
+        regime = payload.get("regime") or {}
+        allocation = regime.get("allocation") or {}
+        onchain = (payload.get("bgeometrics") or {}).get("data") or {}
+        left, right = st.columns([1.05, 1.4], gap="medium")
+        with left:
+            st.markdown(
+                "<div class='resumo-crypto-intel'>"
+                f"<div class='resumo-crypto-action'>FILTRO DO MOTOR · {html.escape(str(allocation.get('action') or 'SEM LEITURA'))}</div>"
+                f"<div class='resumo-crypto-regime'>{html.escape(str(regime.get('regime') or 'Regime indisponível'))} · {html.escape(str(regime.get('bias') or allocation.get('bias') or 'Viés indisponível'))}</div>"
+                f"<div class='resumo-crypto-muted'>Score {html.escape(str(allocation.get('score', regime.get('score', '—'))))} / 100 · confiança {html.escape(str(regime.get('confidence', '—')))}%</div>"
+                f"<div class='resumo-crypto-muted'>{html.escape(str(regime.get('summary') or allocation.get('reason') or 'Sem resumo do motor.'))}</div>"
+                f"<div class='resumo-crypto-muted'>Motivo: {html.escape(str(allocation.get('reason') or '—'))} · Risco: {html.escape(str(allocation.get('risk_note') or '—'))}</div>"
+                "</div>", unsafe_allow_html=True,
+            )
+        with right:
+            st.markdown("**Bitcoin on-chain · BGeometrics**")
+            realized = onchain.get("realized_price")
+            balanced = onchain.get("balanced_price")
+            realized_gap = onchain.get("realized_gap_pct")
+            balanced_gap = onchain.get("balanced_gap_pct")
+            onchain_cols = st.columns(4)
+            onchain_cols[0].metric("Realized Price", f"${float(realized):,.0f}" if realized else "—", f"BTC vs. realizado {float(realized_gap):+.1f}%" if realized_gap is not None else None)
+            onchain_cols[1].metric("Balanced Price", f"${float(balanced):,.0f}" if balanced else "—", f"BTC vs. balanced {float(balanced_gap):+.1f}%" if balanced_gap is not None else None)
+            onchain_cols[2].metric("MVRV Z", f"{float(onchain['mvrv_z_score']):.2f}" if onchain.get("mvrv_z_score") is not None else "—")
+            onchain_cols[3].metric("Fear & Greed", f"{float(onchain['fear_greed']):.0f}" if onchain.get("fear_greed") is not None else "—")
+            st.caption(f"Dados on-chain diários · BGeometrics {onchain.get('date') or 'data n/d'} · não são sinal intradiário nem recomendação de compra/venda.")
+        st.caption("A ação do motor é um filtro de ciclo/alocação já usado no Crypto Terminal; confirme preço, liquidez e risco antes de qualquer decisão.")
+    else:
+        st.caption("O regime e as métricas on-chain do BTC continuam sob demanda para evitar chamadas externas pesadas na abertura do Resumo.")
+
+
 def pagina_resumo():
     """Fast market-entry page assembled from existing dashboard data engines."""
     from execution.macro_calendar_ai import interpret_event
@@ -11053,35 +11177,7 @@ def pagina_resumo():
         ]
         st.caption(f"Agenda de hoje · {len(relevant)} eventos relevantes carregados: " + " · ".join(agenda_labels))
 
-    btc = next((by_symbol[key] for key in ("BTC-USD", "BTC", "BTCUSDT") if key in by_symbol), {})
-    st.markdown("#### Bitcoin")
-    bitcoin_col, onchain_col = st.columns([1, 2])
-    with bitcoin_col:
-        if btc:
-            price = btc.get("price") or btc.get("regular_price") or btc.get("last_price")
-            change = btc.get("change") or btc.get("change_pct") or btc.get("change_24h")
-            source = btc.get("source") or "Motor de cotações"
-            age = btc.get("age_seconds")
-            if price is not None:
-                st.metric("BTC", f"${float(price):,.2f}", f"{float(change):+.2f}%" if change is not None else None)
-            st.caption(f"{source}" + (f" · atualização há {int(age)}s" if age is not None else ""))
-        else:
-            st.info("Cotação de BTC indisponível no snapshot atual.")
-    with onchain_col:
-        onchain_key = "resumo_onchain_payload"
-        if st.button("Carregar regime e métricas on-chain", key="resumo_load_onchain"):
-            with st.spinner("Consultando métricas públicas de Bitcoin..."):
-                st.session_state[onchain_key] = load_crypto_terminal_payload(0)
-        crypto_payload = st.session_state.get(onchain_key)
-        if crypto_payload:
-            regime = crypto_payload.get("regime") or {}
-            regime_data = regime.get("data") or regime
-            st.markdown(f"**Regime:** {regime_data.get('regime') or regime_data.get('label') or 'Leitura indisponível'}")
-            onchain = (crypto_payload.get("bgeometrics") or {}).get("data") or {}
-            m1, m2 = st.columns(2)
-            m1.metric("Realized Price", f"${float(onchain['realized_price']):,.0f}" if onchain.get("realized_price") else "—")
-            m2.metric("Balanced Price", f"${float(onchain['balanced_price']):,.0f}" if onchain.get("balanced_price") else "—")
-            st.caption("Métricas on-chain são diárias/defasadas; não representam fluxo intradiário.")
+    render_resumo_crypto_panel()
 
     try:
         br_rows = _fetch_resumo_b3_quotes()
