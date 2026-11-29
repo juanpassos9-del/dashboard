@@ -10810,16 +10810,10 @@ def _resumo_focus_snapshot():
 
 @st.fragment(run_every=10)
 def render_resumo_daily_analysis():
-    """Live-focused comparison, session history, and evidence-based context."""
-    import plotly.graph_objects as go
-
+    """Terminal-style cross-asset briefing with compact headline context."""
     quotes, _ = _resumo_focus_snapshot()
     now = datetime.now(ZoneInfo("America/Sao_Paulo"))
-    now_iso = now.isoformat()
-    rows = []
     changes = {}
-    plot_values = {}
-    current_session = now.date().isoformat()
     for spec in RESUMO_FOCUS_ASSETS:
         key, label, kind = spec["key"], spec["label"], spec["kind"]
         quote = quotes.get(key) or {}
@@ -10845,15 +10839,7 @@ def render_resumo_daily_analysis():
                 reference = None
         delta = price - reference if price is not None and reference is not None else None
         pct = (delta / reference * 100) if delta is not None and reference else None
-        if kind == "yield" and delta is not None:
-            movement = f"{delta * 100:+.1f} bps"
-            plot_change = pct
-        else:
-            movement = f"{pct:+.2f}%" if pct is not None else "—"
-            plot_change = pct
         changes[key] = {"price": price, "reference": reference, "delta": delta, "pct": pct, "kind": kind, "basis": basis}
-        if plot_change is not None:
-            plot_values[key] = plot_change
         _, freshness_state = quote_freshness_label(quote) if quote else ("Sem dado", "missing")
         source = str(quote.get("source") or "Fonte indisponível")
         age = quote.get("age_seconds")
@@ -10865,79 +10851,11 @@ def render_resumo_daily_analysis():
             source = "Sem WebSocket no motor global"
         if key == "6L" and "WebSocket" not in source:
             source = f"{source} · fallback, sem WS mapeado"
-        rows.append({
-            "Ativo": label,
-            "Referência": f"{reference:,.4f}" if reference is not None else "—",
-            "Atual": f"{price:,.4f}" if price is not None else "—",
-            "Variação": movement,
-            "Base": basis,
-            "Fonte / idade": f"{source} · {age_label} · {freshness_state}",
-            "key": key,
-        })
-
-    history = st.session_state.get("resumo_focus_history", [])
-    if not history or (now.timestamp() - float(history[-1].get("ts", 0)) >= 25):
-        history.append({"ts": now.timestamp(), "label": now.strftime("%H:%M:%S"), "session": current_session, "values": plot_values})
-        history = [point for point in history if point.get("session") == current_session][-3000:]
-        st.session_state["resumo_focus_history"] = history
+        changes[key].update({"source": source, "age_label": age_label, "freshness": freshness_state, "label": label})
 
     st.markdown("### Análise do dia")
-    st.caption(f"Comparação em {now.strftime('%d/%m/%Y %H:%M:%S BRT')} · fechamento anterior quando disponível · atualização do painel a cada 10s")
+    st.caption(f"Leitura de mercado · {now.strftime('%d/%m/%Y %H:%M:%S BRT')} · referências do fechamento anterior quando disponíveis")
     available_live = sum(bool((quotes.get(spec["key"]) or {}).get("is_realtime")) for spec in RESUMO_FOCUS_ASSETS)
-    st.caption(f"WebSocket fresco: {available_live}/{len(RESUMO_FOCUS_ASSETS)} ativos. Perpétuos sintéticos são proxies de preço, não cotações oficiais do ativo à vista.")
-
-    metric_specs = ("US02Y", "US10Y", "US30Y", "DXY", "SPX", "EURUSD", "AUDJPY", "EWZ", "USDBRL", "6L")
-    metric_cols = st.columns(5)
-    for index, key in enumerate(metric_specs):
-        spec = next(item for item in RESUMO_FOCUS_ASSETS if item["key"] == key)
-        item = changes[key]
-        quote = quotes.get(key) or {}
-        value = item["price"]
-        if value is None:
-            value_text = "—"
-        elif item["kind"] == "yield":
-            value_text = f"{value:.3f}%"
-        elif key == "6L":
-            value_text = f"{value:.4f}"
-        else:
-            value_text = f"{value:,.4f}" if value < 100 else f"{value:,.2f}"
-        if item["delta"] is None:
-            delta_text = "sem referência diária"
-        elif item["kind"] == "yield":
-            delta_text = f"{item['delta'] * 100:+.1f} bps"
-        else:
-            delta_text = f"{item['pct']:+.2f}%"
-        with metric_cols[index % len(metric_cols)]:
-            st.metric(spec["label"], value_text, delta_text)
-            st.caption(f"{quote.get('source') or 'Sem cotação'} · {quote.get('age_seconds', '—')}s")
-
-    table_rows = [{key: value for key, value in row.items() if key != "key"} for row in rows]
-    st.dataframe(pd.DataFrame(table_rows), hide_index=True, use_container_width=True)
-
-    graph_points = [point for point in history if point.get("session") == current_session]
-    fig = go.Figure()
-    colors = {"US02Y": "#F4C95D", "US10Y": "#F59E0B", "US30Y": "#38BDF8", "DXY": "#A78BFA", "SPX": "#20C997", "EURUSD": "#38BDF8", "AUDJPY": "#F97316", "EWZ": "#E879F9", "USDBRL": "#F43F5E", "6L": "#94A3B8"}
-    for spec in RESUMO_FOCUS_ASSETS:
-        points = [(point["label"], point["values"].get(spec["key"])) for point in graph_points if point.get("values", {}).get(spec["key"]) is not None]
-        if points:
-            fig.add_trace(go.Scatter(x=[point[0] for point in points], y=[point[1] for point in points], name=spec["label"], mode="lines", line={"color": colors.get(spec["key"], "#CBD5E1"), "width": 2}, connectgaps=False))
-    fig.add_hline(y=0, line_color="#64748B", line_dash="dot", line_width=1)
-    fig.update_layout(
-        template="plotly_dark", height=390, margin={"l": 12, "r": 20, "t": 28, "b": 10},
-        title="Variação desde o fechamento anterior · histórico desta sessão",
-        yaxis_title="Variação (%) · yields em variação relativa", xaxis_title="Horário BRT",
-        legend={"orientation": "h", "y": 1.12, "x": 0}, hovermode="x unified",
-        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="#0d1219",
-    )
-    fig.update_xaxes(showgrid=False)
-    fig.update_yaxes(gridcolor="#26313e", zeroline=False)
-    if fig.data:
-        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
-    else:
-        st.info("O histórico intrassessão começa a se formar com as próximas leituras. A tabela de comparação já usa o fechamento anterior disponível.")
-    st.caption("O histórico do gráfico é mantido na sessão atual do navegador e reinicia ao recarregar. Em moedas 24/7, o conceito de fechamento depende da fonte; AUD/JPY usa variação móvel de 24h se não houver fechamento comparável.")
-
-    # Read the basket as a set of confirmations and divergences, not as a signal.
     spx = changes["SPX"]["pct"]
     dxy = changes["DXY"]["pct"]
     usdb = changes["USDBRL"]["pct"]
@@ -10945,26 +10863,80 @@ def render_resumo_daily_analysis():
     audjpy = changes["AUDJPY"]["pct"]
     ewz = changes["EWZ"]["pct"]
     yield_moves = [changes[key]["delta"] * 100 for key in ("US02Y", "US10Y", "US30Y") if changes[key]["delta"] is not None]
-    st.markdown("**Leitura cruzada**")
-    observations = []
-    if spx is not None:
-        observations.append(f"S&P 500 {('positivo' if spx > 0 else 'negativo' if spx < 0 else 'estável')} ({spx:+.2f}%)")
-    if yield_moves:
-        direction = "yields em alta" if sum(yield_moves) > 0 else "yields em queda" if sum(yield_moves) < 0 else "yields sem direção comum"
-        observations.append(f"Treasuries: {direction}; média simples {sum(yield_moves) / len(yield_moves):+.1f} bps entre os vértices disponíveis")
-    if dxy is not None:
-        observations.append(f"DXY {dxy:+.2f}% no período de referência")
-    if audjpy is not None:
-        observations.append(f"AUD/JPY {audjpy:+.2f}% ({changes['AUDJPY']['basis']})")
-    if observations:
-        st.write(" · ".join(observations))
-    if usdb is not None and sixl is not None:
-        coherent = (usdb > 0 and sixl < 0) or (usdb < 0 and sixl > 0)
-        st.write(f"**Dólar/real:** USD/BRL {usdb:+.2f}% e 6L {sixl:+.2f}% — {'movimentos em sentidos opostos, coerentes com as unidades de cotação' if coherent else 'movimentos não estão em sentidos opostos; possível divergência de horário, base ou instrumento'}. O 6L é cotado em USD por BRL e não substitui o spot USD/BRL.")
-    if ewz is not None and usdb is not None:
-        confirmation = (ewz > 0 and usdb < 0) or (ewz < 0 and usdb > 0)
-        st.write(f"**Brasil:** EWZ {ewz:+.2f}% e USD/BRL {usdb:+.2f}% — {'relação direcional cruzada alinhada' if confirmation else 'sinais não confirmam a mesma leitura de risco local'}; são instrumentos e sessões diferentes.")
-    st.caption("Leitura descritiva dos dados observados. Diferenças de horário, contratos sintéticos e bases de variação podem gerar divergências; correlação não comprova causalidade.")
+
+    def quote_line(key):
+        item = changes[key]
+        if item["price"] is None:
+            return f"**{item['label']}** · cotação indisponível."
+        if item["reference"] is None:
+            movement_text = "sem referência de fechamento comparável"
+        elif item["kind"] == "yield":
+            delta_bps = item["delta"] * 100
+            movement_text = f"yield {('em alta' if delta_bps > 0 else 'cedendo' if delta_bps < 0 else 'estável')} {abs(delta_bps):.1f} bps"
+        else:
+            movement_text = f"{('positivo' if item['pct'] > 0 else 'negativo' if item['pct'] < 0 else 'estável')} {item['pct']:+.2f}%"
+        price_text = f"{item['price']:.3f}%" if item["kind"] == "yield" else f"{item['price']:.4f}" if key == "6L" else f"{item['price']:,.4f}" if item['price'] < 100 else f"{item['price']:,.2f}"
+        reference_text = f"{item['reference']:.3f}%" if item["kind"] == "yield" and item["reference"] is not None else f"{item['reference']:.4f}" if key == "6L" and item["reference"] is not None else f"{item['reference']:,.4f}" if item["reference"] is not None and item["reference"] < 100 else f"{item['reference']:,.2f}" if item["reference"] is not None else "—"
+        basis_note = "; base móvel 24h" if "móvel" in item["basis"] else ""
+        provenance = f"{item['source']}, {item['age_label']}, {item['freshness']}"
+        if key in {"US02Y", "US10Y", "US30Y", "DXY", "SPX", "EURUSD", "EWZ"} and "perpétuo" in str((quotes.get(key) or {}).get("market_type", "")).lower():
+            provenance += "; referência sintética"
+        return f"**{item['label']}** {movement_text}; atual {price_text} vs. fechamento {reference_text}{basis_note}. _{provenance}_"
+
+    def stress_level(keys, threshold_attention, threshold_high, *, yields=False):
+        values = []
+        for key in keys:
+            item = changes[key]
+            value = abs(item["delta"] * 100) if yields and item["delta"] is not None else abs(item["pct"]) if item["pct"] is not None else None
+            if value is not None:
+                values.append(value)
+        strongest = max(values, default=0)
+        if strongest >= threshold_high:
+            return "PRESSÃO ELEVADA"
+        if strongest >= threshold_attention:
+            return "ATENÇÃO"
+        return "MOVIMENTO CONTIDO" if values else "DADOS INSUFICIENTES"
+
+    read_col, news_col = st.columns([1.25, 0.85], gap="large")
+    with read_col:
+        st.markdown("#### Leitura cruzada")
+        st.markdown(f"**JUROS EUA · {stress_level(('US02Y', 'US10Y', 'US30Y'), 3, 8, yields=True)}**")
+        st.markdown("  \n".join(quote_line(key) for key in ("US02Y", "US10Y", "US30Y")))
+        st.markdown(f"**DÓLAR E FX · {stress_level(('DXY', 'EURUSD', 'AUDJPY'), 0.35, 0.9)}**")
+        st.markdown("  \n".join(quote_line(key) for key in ("DXY", "EURUSD", "AUDJPY")))
+        if dxy is not None and changes["EURUSD"]["pct"] is not None:
+            inverse = dxy > 0 and changes["EURUSD"]["pct"] < 0 or dxy < 0 and changes["EURUSD"]["pct"] > 0
+            st.caption(f"DXY e EUR/USD {'confirmam a relação inversa observada' if inverse else 'divergem da relação inversa típica'} neste recorte; não implica causalidade.")
+        st.markdown(f"**AÇÕES EUA · {stress_level(('SPX',), 0.5, 1.0)}**")
+        st.markdown(quote_line("SPX"))
+        st.markdown(f"**BRASIL E REAL · {stress_level(('EWZ', 'USDBRL', '6L'), 0.5, 1.25)}**")
+        st.markdown("  \n".join(quote_line(key) for key in ("EWZ", "USDBRL", "6L")))
+        if usdb is not None and sixl is not None:
+            coherent = (usdb > 0 and sixl < 0) or (usdb < 0 and sixl > 0)
+            st.caption(f"USD/BRL e 6L {'movem-se em sentidos opostos, compatíveis com as unidades de cotação' if coherent else 'não mostram a relação inversa esperada; confira horário, base e instrumento'}. 6L é USD por BRL e não substitui o spot.")
+        if ewz is not None and usdb is not None:
+            confirmation = (ewz > 0 and usdb < 0) or (ewz < 0 and usdb > 0)
+            st.caption(f"EWZ e USD/BRL {'apontam uma leitura cruzada alinhada' if confirmation else 'divergem na leitura de Brasil'}; sessões e instrumentos não são idênticos.")
+        st.caption(f"WebSocket fresco: {available_live}/{len(RESUMO_FOCUS_ASSETS)} ativos. Perpétuos sintéticos são proxies, não cotações oficiais à vista; a classificação de pressão é descritiva, não um sinal de operação.")
+
+    with news_col:
+        st.markdown("#### Manchetes que dão contexto")
+        try:
+            macro_hub = get_macro_news_hub_cached("macro_news_hub_v1") or {}
+            from execution.news_macro_hub import translate_macro_news_items
+
+            macro_items = translate_macro_news_items((macro_hub.get("items") or [])[:8])
+            if macro_items:
+                for item in macro_items[:4]:
+                    st.markdown(f"**{item.get('title_pt') or item.get('title') or 'Manchete'}**")
+                    summary = item.get("summary_pt") or item.get("summary") or "Resumo indisponível no feed."
+                    st.caption(textwrap.shorten(" ".join(str(summary).split()), width=300, placeholder="…"))
+                    st.divider()
+            else:
+                st.caption("Sem manchetes disponíveis no mural neste momento.")
+        except Exception as exc:
+            st.caption(f"Manchetes indisponíveis: {type(exc).__name__}")
+    st.caption("Movimentos comparados ao fechamento anterior disponível. Moedas 24/7 podem usar base móvel de 24h; diferenças de horário, sintéticos e bases limitam comparações. Correlação não comprova causalidade.")
 
 
 def pagina_resumo():
@@ -11013,33 +10985,6 @@ def pagina_resumo():
             relevant.append(event)
 
     render_resumo_daily_analysis()
-    try:
-        macro_hub = get_macro_news_hub_cached("macro_news_hub_v1") or {}
-        from execution.news_macro_hub import translate_macro_news_items
-
-        macro_items = translate_macro_news_items((macro_hub.get("items") or [])[:8])
-        if macro_items:
-            theme_counts = {}
-            for item in macro_items:
-                for theme in item.get("themes") or []:
-                    theme_counts[str(theme)] = theme_counts.get(str(theme), 0) + 1
-            themes = sorted(theme_counts.items(), key=lambda pair: (-pair[1], pair[0]))[:3]
-            st.markdown("**Manchetes que dão contexto**")
-            if themes:
-                st.caption("Temas recorrentes no mural: " + " · ".join(f"{theme} ({count})" for theme, count in themes))
-            story_cols = st.columns(min(3, len(macro_items)))
-            for index, item in enumerate(macro_items[:3]):
-                with story_cols[index]:
-                    st.markdown(f"**{item.get('title_pt') or item.get('title') or 'Manchete'}**")
-                    summary = item.get("summary_pt") or item.get("summary")
-                    if summary:
-                        st.caption(str(summary)[:420])
-                    st.caption(f"{item.get('source') or 'Fonte'} · {item.get('published_str') or item.get('published_at') or 'horário indisponível'}")
-                    link = safe_external_url(item.get("link"))
-                    if link:
-                        st.markdown(f"[Abrir matéria]({link})")
-    except Exception as exc:
-        st.caption(f"Contexto de notícias indisponível: {type(exc).__name__}")
     if relevant:
         agenda_labels = [
             str(event.get("event") or event.get("Evento") or event.get("name") or "Evento macro")
