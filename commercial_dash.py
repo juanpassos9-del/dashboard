@@ -10564,7 +10564,7 @@ def _fetch_resumo_b3_quotes():
     return rows
 
 
-@st.fragment(run_every=15)
+@st.fragment(run_every=2)
 def pagina_resumo():
     """Fast market-entry page assembled from existing dashboard data engines."""
     from execution.macro_calendar_ai import interpret_event
@@ -10587,9 +10587,9 @@ def pagina_resumo():
                 by_symbol[str(key).upper()] = row
 
     btc = next((by_symbol[key] for key in ("BTC-USD", "BTC", "BTCUSDT") if key in by_symbol), {})
-    top_left, top_right = st.columns([1.15, 2])
-    with top_left:
-        st.markdown("#### Bitcoin")
+    st.markdown("#### Bitcoin")
+    bitcoin_col, onchain_col = st.columns([1, 2])
+    with bitcoin_col:
         if btc:
             price = btc.get("price") or btc.get("regular_price") or btc.get("last_price")
             change = btc.get("change") or btc.get("change_pct") or btc.get("change_24h")
@@ -10600,6 +10600,7 @@ def pagina_resumo():
             st.caption(f"{source}" + (f" · atualização há {int(age)}s" if age is not None else ""))
         else:
             st.info("Cotação de BTC indisponível no snapshot atual.")
+    with onchain_col:
         onchain_key = "resumo_onchain_payload"
         if st.button("Carregar regime e métricas on-chain", key="resumo_load_onchain"):
             with st.spinner("Consultando métricas públicas de Bitcoin..."):
@@ -10615,48 +10616,115 @@ def pagina_resumo():
             m2.metric("Balanced Price", f"${float(onchain['balanced_price']):,.0f}" if onchain.get("balanced_price") else "—")
             st.caption("Métricas on-chain são diárias/defasadas; não representam fluxo intradiário.")
 
-    with top_right:
-        st.markdown("#### Bolsas globais")
-        global_symbols = ["SPY", "QQQ", "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META"]
-        rows = []
-        for symbol in global_symbols:
-            quote = by_symbol.get(symbol) or by_symbol.get(f"{symbol}-USD")
-            if not quote:
-                continue
-            price = quote.get("price") or quote.get("regular_price") or quote.get("last_price")
-            change = quote.get("change") or quote.get("change_pct") or quote.get("regular_change")
-            freshness = quote.get("source") or "Snapshot"
-            age = quote.get("age_seconds")
-            if age is not None:
-                freshness += f" · {int(age)}s"
-            market_type = quote.get("market_type")
-            if market_type:
-                freshness += f" · {market_type}"
-            rows.append({"Ativo": symbol, "Preço": f"{float(price):,.2f}" if price is not None else "—", "Var. %": f"{float(change):+.2f}%" if change is not None else "—", "Fonte": freshness})
-        if rows:
-            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True, height=300)
-        else:
-            st.info("Cotações globais ainda não disponíveis no motor compartilhado.")
-        st.caption("Cotações sintéticas/perpétuas são proxies do ativo subjacente; a fonte e o tipo vêm do motor global.")
-
-    st.markdown("#### Ações brasileiras")
     try:
         br_rows = _fetch_resumo_b3_quotes()
     except Exception as exc:
         br_rows = []
         st.warning(f"Cesta B3 indisponível nesta atualização: {type(exc).__name__}")
-    if br_rows:
-        latest_session = max(row["date"] for row in br_rows)
-        cards = st.columns(len(br_rows))
-        for col, row in zip(cards, br_rows):
-            with col:
-                change = row.get("change_1d")
-                st.metric(row["symbol"], f"R$ {row['price']:,.2f}", f"{change:+.2f}%" if change is not None else None)
-                weekly = row.get("change_5d")
-                st.caption(f"5 pregões: {weekly:+.2f}%" if weekly is not None else "5 pregões: —")
-        st.caption(f"Yahoo Finance · fechamento diário · pregão mais recente: {latest_session}; não é cotação em tempo real.")
-    else:
-        st.info("Sem preços recentes da cesta B3. O Yahoo Finance é a fonte de fallback configurada.")
+
+    world_specs = [
+        ("^GSPC", "S&P 500"), ("^IXIC", "Nasdaq 100"),
+        ("AAPL", "Apple"), ("MSFT", "Microsoft"), ("GOOGL", "Alphabet"),
+        ("AMZN", "Amazon"), ("META", "Meta"), ("NVDA", "NVIDIA"), ("TSLA", "Tesla"),
+    ]
+    quote_history = dict(st.session_state.get("resumo_quote_history", {}))
+    pulse_until = dict(st.session_state.get("resumo_quote_pulse_until", {}))
+    pulse_direction = dict(st.session_state.get("resumo_quote_pulse_direction", {}))
+    now_mono = time.monotonic()
+
+    def quote_card(symbol, name, price, change, source, live=False, weekly=None):
+        if price is None:
+            return ""
+        try:
+            price_value = float(price)
+            change_value = float(change) if change is not None else None
+        except (TypeError, ValueError, OverflowError):
+            return ""
+        prior = quote_history.get(symbol)
+        if live and prior is not None and abs(price_value - float(prior)) > max(abs(float(prior)) * 1e-9, 1e-10):
+            pulse_direction[symbol] = "up" if price_value > float(prior) else "down"
+            pulse_until[symbol] = now_mono + 1.8
+        quote_history[symbol] = price_value
+        pulse = f" pulse-{pulse_direction.get(symbol, '')}" if live and now_mono < pulse_until.get(symbol, 0) else ""
+        move_class = "positive" if change_value is not None and change_value >= 0 else "negative"
+        price_label = f"${price_value:,.2f}" if live else f"R$ {price_value:,.2f}"
+        change_label = f"{change_value:+.2f}%" if change_value is not None else "sem variação"
+        sublabel = "5 pregões " + (f"{float(weekly):+.2f}%" if weekly is not None else "—") if weekly is not None or not live else source
+        source_label = "WS AO VIVO" if live else source
+        return (
+            f"<article class='resumo-quote{pulse}' title='{html.escape(str(source), quote=True)}'>"
+            f"<div class='resumo-quote-head'><span class='resumo-quote-symbol'>{html.escape(str(symbol))}</span>"
+            f"<span class='resumo-quote-source'>{html.escape(source_label)}</span></div>"
+            f"<div class='resumo-quote-name'>{html.escape(str(name))}</div>"
+            f"<div class='resumo-quote-price'>{price_label}</div>"
+            f"<div class='resumo-quote-foot'><span class='resumo-quote-change {move_class}'>{change_label}</span>"
+            f"<span class='resumo-quote-extra'>{html.escape(str(sublabel))}</span></div></article>"
+        )
+
+    st.markdown("#### Grades de cotações")
+    st.markdown("""
+    <style>
+      .resumo-boards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+      .resumo-board{min-width:0;border:1px solid #273241;border-radius:7px;background:#0d1219;padding:12px}
+      .resumo-board-title{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 0 10px;color:#f1f5f9;font-size:.94rem;font-weight:800}
+      .resumo-board-meta{color:#91a0b2;font-size:.65rem;font-weight:600}
+      .resumo-quote-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+      .resumo-quote{min-width:0;min-height:88px;padding:9px;border:1px solid #26313e;border-radius:5px;background:#111923;overflow:hidden}
+      .resumo-quote-head{display:flex;justify-content:space-between;align-items:center;gap:5px}
+      .resumo-quote-symbol{color:#f4f7fb;font-size:.76rem;font-weight:850;white-space:nowrap}
+      .resumo-quote-source{color:#38bdf8;font-size:.54rem;font-weight:800;white-space:nowrap}
+      .resumo-quote-name{margin-top:2px;color:#8795a6;font-size:.62rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .resumo-quote-price{margin-top:7px;color:#f3f6fa;font-size:.94rem;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}
+      .resumo-quote-foot{display:flex;justify-content:space-between;align-items:center;gap:4px;margin-top:5px}
+      .resumo-quote-change{font-size:.68rem;font-weight:850;font-variant-numeric:tabular-nums;white-space:nowrap}
+      .resumo-quote-change.positive{color:#18c78b}.resumo-quote-change.negative{color:#f05d68}
+      .resumo-quote-extra{min-width:0;color:#8190a2;font-size:.56rem;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      @keyframes resumo-pulse-up{0%,100%{background:#111923;border-color:#26313e}25%,65%{background:#10382b;border-color:#20c98b;box-shadow:0 0 14px #18c78b35}45%{background:#17251f}}
+      @keyframes resumo-pulse-down{0%,100%{background:#111923;border-color:#26313e}25%,65%{background:#3a2026;border-color:#f05d68;box-shadow:0 0 14px #f05d6838}45%{background:#281d22}}
+      .resumo-quote.pulse-up{animation:resumo-pulse-up 1.5s ease-out both}.resumo-quote.pulse-down{animation:resumo-pulse-down 1.5s ease-out both}
+      @media(max-width:900px){.resumo-boards{grid-template-columns:1fr}.resumo-quote-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+      @media(prefers-reduced-motion:reduce){.resumo-quote.pulse-up,.resumo-quote.pulse-down{animation:none}}
+    </style>
+    """, unsafe_allow_html=True)
+    world_cards = []
+    for symbol, name in world_specs:
+        quote = by_symbol.get(symbol, {})
+        price = quote.get("price") or quote.get("regular_price") or quote.get("last_price")
+        change = quote.get("change") or quote.get("change_24h") or quote.get("regular_change")
+        source = quote.get("source") or "Snapshot / fallback"
+        live = bool(quote.get("is_realtime")) and "WebSocket" in str(source)
+        age = quote.get("age_seconds")
+        if live and age is not None:
+            source = f"{source} · {int(age)}s · {quote.get('market_type') or 'perpétuo'}"
+        world_cards.append(quote_card(symbol.replace("^", ""), name, price, change, source, live=live))
+
+    brazil_cards = []
+    try:
+        for row in br_rows:
+            brazil_cards.append(quote_card(
+                row["symbol"], row["symbol"], row.get("price"), row.get("change_1d"),
+                f"Yahoo diário · {row.get('date') or 'sessão recente'}", live=False,
+                weekly=row.get("change_5d"),
+            ))
+    except Exception:
+        brazil_cards = []
+    brazil_session = max((row.get("date", "") for row in br_rows), default="sem dado")
+    world_source_note = "WS Binance / OKX / BingX · ações tokenizadas e índices perpétuos sintéticos"
+    brazil_source_note = f"Yahoo Finance · fechamento diário · pregão {brazil_session} · sem WebSocket B3 mapeado"
+    st.markdown(
+        "<div class='resumo-boards'>"
+        f"<section class='resumo-board'><h3 class='resumo-board-title'>Mundo <span class='resumo-board-meta'>WS quando disponível</span></h3>"
+        f"<div class='resumo-quote-grid'>{''.join(world_cards) or '<div class=\"resumo-quote-name\">Cotações ainda indisponíveis</div>'}</div>"
+        f"<div class='resumo-board-meta' style='margin-top:9px'>{html.escape(world_source_note)}</div></section>"
+        f"<section class='resumo-board'><h3 class='resumo-board-title'>Brasil <span class='resumo-board-meta'>fechamento</span></h3>"
+        f"<div class='resumo-quote-grid'>{''.join(brazil_cards) or '<div class=\"resumo-quote-name\">Cotações B3 indisponíveis</div>'}</div>"
+        f"<div class='resumo-board-meta' style='margin-top:9px'>{html.escape(brazil_source_note)}</div></section>"
+        "</div>",
+        unsafe_allow_html=True,
+    )
+    st.session_state["resumo_quote_history"] = quote_history
+    st.session_state["resumo_quote_pulse_until"] = pulse_until
+    st.session_state["resumo_quote_pulse_direction"] = pulse_direction
 
     news_left, news_right = st.columns(2)
     with news_left:
