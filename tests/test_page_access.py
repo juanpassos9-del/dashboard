@@ -2,6 +2,7 @@ from execution.page_access import enforce_page_access, pages_for_user
 
 
 ALL_PAGES = [
+    "📊 Resumo",
     "📉 Terminal de Trading",
     "🇧🇷 Terminal B3",
     "🌎 Terminal Global",
@@ -22,6 +23,7 @@ ALL_PAGES = [
 
 
 EXPECTED_NIDIA_PAGES = [
+    "📊 Resumo",
     "📉 Terminal de Trading",
     "🇧🇷 Terminal B3",
     "🌎 Terminal Global",
@@ -38,6 +40,7 @@ def test_nidia_sees_only_requested_pages():
 
 def test_existing_restricted_account_keeps_its_page_list():
     assert pages_for_user("FCCARNE@TERRA.COM.BR", ALL_PAGES) == [
+        "📊 Resumo",
         "📉 Terminal de Trading",
         "🇧🇷 Terminal B3",
         "🌎 Terminal Global",

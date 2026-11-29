@@ -778,6 +778,7 @@ def render_auth_screen():
 def require_authenticated_user():
     if not AUTH_REQUIRED:
         return None
+
     user = st.session_state.get("auth_user")
     if user:
         client = _session_auth_client()
@@ -1818,6 +1819,8 @@ def get_macro_news_art_cached(theme: str, item_id: str) -> bytes:
 
 
 def render_macro_news_hub():
+    from execution.news_macro_hub import translate_macro_news_items
+
     try:
         hub = get_macro_news_hub_cached("macro_news_hub_v1")
     except Exception as e:
@@ -1829,7 +1832,8 @@ def render_macro_news_hub():
         st.info("Hub de noticias macro aguardando manchetes relevantes das fontes prioritarias.")
         return
 
-    briefing_items = items[:12]
+    visible_items = translate_macro_news_items(items[:12])
+    briefing_items = visible_items
     briefing_json = json.dumps(briefing_items, ensure_ascii=False, sort_keys=True)
     briefing_key = "local_v1|" + "|".join(str(item.get("id", "")) for item in briefing_items)
     left, right = st.columns([1, 3])
@@ -1908,7 +1912,7 @@ def render_macro_news_hub():
         return "Panorama macro"
 
     grouped = {}
-    for item in items[:12]:
+    for item in visible_items:
         grouped.setdefault(theme_for(item), []).append(item)
 
     sections = []
@@ -1919,7 +1923,8 @@ def render_macro_news_hub():
             impact_class = "high" if impact == "ALTO" else ("medium" if impact == "MEDIO" else "low")
             link = safe_external_url(item.get("link"))
             title = sanitize_text(str(item.get("title", "")))
-            summary = sanitize_text(str(item.get("summary", "")))
+            translated_title = sanitize_text(str(item.get("title_pt") or item.get("title", "")))
+            summary = sanitize_text(str(item.get("summary_pt") or item.get("summary", "")))
             source = sanitize_text(str(item.get("source", "")))
             published = sanitize_text(str(item.get("published_str", "")))
             bias = sanitize_text(str(item.get("bias", "Neutro")))
@@ -1928,14 +1933,17 @@ def render_macro_news_hub():
             assets = chip_list(item.get("assets") or [])
             art = base64.b64encode(get_macro_news_art_cached(theme, str(item.get("id", title)))).decode("ascii")
             breaking = "<span class='mnh-breaking'>URGENTE</span>" if item.get("breaking") else ""
+            original_title = f"<div class='mnh-original'>Original: {title}</div>" if title and title != translated_title else ""
+            translation_label = "PT-BR" if item.get("translation_ok") else "PT-BR · original mantido se falhou"
             story_cards.append(f"""
                 <a class="mnh-card {impact_class}" href="{link}" target="_blank" rel="noopener noreferrer">
                   <img class="mnh-art" src="data:image/png;base64,{art}" alt="Ilustração editorial sobre {sanitize_text(theme)}" loading="lazy">
                   <div class="mnh-card-body">
                     <div class="mnh-top"><span>{breaking}<span class="mnh-impact">{impact}</span></span><span class="mnh-source">{source} · {published}</span></div>
-                    <div class="mnh-title">{title}</div>
+                    <div class="mnh-title">{translated_title}</div>
+                    {original_title}
                     <div class="mnh-summary">{summary}</div>
-                    <div class="mnh-row"><b>Viés:</b> {bias} <b>Score:</b> {score}</div>
+                    <div class="mnh-row"><b>{translation_label}</b> · <b>Viés:</b> {bias} <b>Score:</b> {score}</div>
                     <div class="mnh-tags">{themes}{assets}</div>
                   </div>
                 </a>
@@ -1977,6 +1985,7 @@ def render_macro_news_hub():
       .mnh-card.high .mnh-impact{background:#a52b31;}.mnh-card.medium .mnh-impact{background:#a56818;}.mnh-card.low .mnh-impact{background:#356e78;}
       .mnh-source{color:#71675a;font-size:.62rem;font-weight:700;text-align:right;}
       .mnh-title{font-family:Georgia,serif;font-size:1rem;font-weight:800;line-height:1.24;color:#201d19;margin-bottom:7px;}
+      .mnh-original{font-size:.65rem;line-height:1.3;color:#786f62;margin:-2px 0 7px;font-style:italic;}
       .mnh-summary{font-family:Georgia,serif;color:#5c554b;font-size:.76rem;line-height:1.35;margin-bottom:8px;}
       .mnh-row{font-size:.68rem;color:#494239;margin-bottom:8px;}.mnh-row b{color:#29251f;}
       .mnh-tags{display:flex;gap:5px;flex-wrap:wrap;}
@@ -10524,6 +10533,197 @@ def _fetch_terminal_b3_report_cached():
     return download_terminal_b3_history()
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def _fetch_resumo_b3_quotes():
+    """Small daily Yahoo basket for the landing page; never presented as live."""
+    import yfinance as yf
+
+    symbols = ["BOVA11.SA", "PETR4.SA", "VALE3.SA", "ITUB4.SA", "BBAS3.SA", "WEGE3.SA", "ABEV3.SA"]
+    data = yf.download(
+        symbols, period="3mo", interval="1d", group_by="ticker", auto_adjust=True,
+        progress=False, threads=False, timeout=10,
+    )
+    rows = []
+    if data is None or data.empty:
+        return rows
+    for ticker in symbols:
+        try:
+            frame = data[ticker] if isinstance(data.columns, pd.MultiIndex) else data
+            close = pd.to_numeric(frame["Close"], errors="coerce").dropna()
+            if len(close) < 2:
+                continue
+            rows.append({
+                "symbol": ticker.removesuffix(".SA"),
+                "price": float(close.iloc[-1]),
+                "change_1d": (float(close.iloc[-1]) / float(close.iloc[-2]) - 1) * 100,
+                "change_5d": (float(close.iloc[-1]) / float(close.iloc[-6]) - 1) * 100 if len(close) >= 6 else None,
+                "date": pd.Timestamp(close.index[-1]).date().isoformat(),
+            })
+        except (KeyError, TypeError, ValueError, ZeroDivisionError):
+            continue
+    return rows
+
+
+@st.fragment(run_every=15)
+def pagina_resumo():
+    """Fast market-entry page assembled from existing dashboard data engines."""
+    from execution.macro_calendar_ai import interpret_event
+
+    st.title("Resumo")
+    st.caption("Visão consolidada do mercado · fontes, horário e natureza dos dados identificados")
+    if st.button("↻ Atualizar resumo", key="resumo_refresh", help="Limpa os caches curtos do resumo"):
+        fetch_app_state_cached.clear()
+        load_bloomberg_news_feed.clear()
+        _fetch_resumo_b3_quotes.clear()
+        st.rerun()
+
+    global_data = get_global_markets_data() or {}
+    categories = global_data.get("categories", global_data) if isinstance(global_data, dict) else {}
+    all_quotes = [row for rows in categories.values() if isinstance(rows, list) for row in rows if isinstance(row, dict)]
+    by_symbol = {}
+    for row in all_quotes:
+        for key in (row.get("symbol"), row.get("ticker"), row.get("name"), row.get("display_symbol"), row.get("underlying")):
+            if key:
+                by_symbol[str(key).upper()] = row
+
+    btc = next((by_symbol[key] for key in ("BTC-USD", "BTC", "BTCUSDT") if key in by_symbol), {})
+    top_left, top_right = st.columns([1.15, 2])
+    with top_left:
+        st.markdown("#### Bitcoin")
+        if btc:
+            price = btc.get("price") or btc.get("regular_price") or btc.get("last_price")
+            change = btc.get("change") or btc.get("change_pct") or btc.get("change_24h")
+            source = btc.get("source") or "Motor de cotações"
+            age = btc.get("age_seconds")
+            if price is not None:
+                st.metric("BTC", f"${float(price):,.2f}", f"{float(change):+.2f}%" if change is not None else None)
+            st.caption(f"{source}" + (f" · atualização há {int(age)}s" if age is not None else ""))
+        else:
+            st.info("Cotação de BTC indisponível no snapshot atual.")
+        onchain_key = "resumo_onchain_payload"
+        if st.button("Carregar regime e métricas on-chain", key="resumo_load_onchain"):
+            with st.spinner("Consultando métricas públicas de Bitcoin..."):
+                st.session_state[onchain_key] = load_crypto_terminal_payload(0)
+        crypto_payload = st.session_state.get(onchain_key)
+        if crypto_payload:
+            regime = crypto_payload.get("regime") or {}
+            regime_data = regime.get("data") or regime
+            st.markdown(f"**Regime:** {regime_data.get('regime') or regime_data.get('label') or 'Leitura indisponível'}")
+            onchain = (crypto_payload.get("bgeometrics") or {}).get("data") or {}
+            m1, m2 = st.columns(2)
+            m1.metric("Realized Price", f"${float(onchain['realized_price']):,.0f}" if onchain.get("realized_price") else "—")
+            m2.metric("Balanced Price", f"${float(onchain['balanced_price']):,.0f}" if onchain.get("balanced_price") else "—")
+            st.caption("Métricas on-chain são diárias/defasadas; não representam fluxo intradiário.")
+
+    with top_right:
+        st.markdown("#### Bolsas globais")
+        global_symbols = ["SPY", "QQQ", "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META"]
+        rows = []
+        for symbol in global_symbols:
+            quote = by_symbol.get(symbol) or by_symbol.get(f"{symbol}-USD")
+            if not quote:
+                continue
+            price = quote.get("price") or quote.get("regular_price") or quote.get("last_price")
+            change = quote.get("change") or quote.get("change_pct") or quote.get("regular_change")
+            freshness = quote.get("source") or "Snapshot"
+            age = quote.get("age_seconds")
+            if age is not None:
+                freshness += f" · {int(age)}s"
+            market_type = quote.get("market_type")
+            if market_type:
+                freshness += f" · {market_type}"
+            rows.append({"Ativo": symbol, "Preço": f"{float(price):,.2f}" if price is not None else "—", "Var. %": f"{float(change):+.2f}%" if change is not None else "—", "Fonte": freshness})
+        if rows:
+            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True, height=300)
+        else:
+            st.info("Cotações globais ainda não disponíveis no motor compartilhado.")
+        st.caption("Cotações sintéticas/perpétuas são proxies do ativo subjacente; a fonte e o tipo vêm do motor global.")
+
+    st.markdown("#### Ações brasileiras")
+    try:
+        br_rows = _fetch_resumo_b3_quotes()
+    except Exception as exc:
+        br_rows = []
+        st.warning(f"Cesta B3 indisponível nesta atualização: {type(exc).__name__}")
+    if br_rows:
+        latest_session = max(row["date"] for row in br_rows)
+        cards = st.columns(len(br_rows))
+        for col, row in zip(cards, br_rows):
+            with col:
+                change = row.get("change_1d")
+                st.metric(row["symbol"], f"R$ {row['price']:,.2f}", f"{change:+.2f}%" if change is not None else None)
+                weekly = row.get("change_5d")
+                st.caption(f"5 pregões: {weekly:+.2f}%" if weekly is not None else "5 pregões: —")
+        st.caption(f"Yahoo Finance · fechamento diário · pregão mais recente: {latest_session}; não é cotação em tempo real.")
+    else:
+        st.info("Sem preços recentes da cesta B3. O Yahoo Finance é a fonte de fallback configurada.")
+
+    news_left, news_right = st.columns(2)
+    with news_left:
+        st.markdown("#### Mural macro")
+        try:
+            hub = get_macro_news_hub_cached("macro_news_hub_v1")
+            items = (hub.get("items") or [])[:3]
+            if items:
+                from execution.news_macro_hub import translate_macro_news_items
+                translated = translate_macro_news_items(items)
+                for item in translated:
+                    title = item.get("title_pt") or item.get("title") or "Manchete sem título"
+                    st.markdown(f"**{title}**")
+                    st.caption(f"{item.get('source') or 'Fonte'} · {item.get('published_at') or item.get('published') or ''}")
+            else:
+                st.caption("Sem manchetes no cache do mural macro.")
+        except Exception as exc:
+            st.caption(f"Mural macro indisponível: {type(exc).__name__}")
+    with news_right:
+        st.markdown("#### Feed rápido")
+        try:
+            news_items, news_sources, warnings, loaded_at = load_bloomberg_news_feed(0)
+            for item in (news_items or [])[:4]:
+                title = item.get("title_pt") or item.get("title_en") or item.get("title") or "Manchete sem título"
+                st.markdown(f"**{title}**")
+                st.caption(f"{item.get('source') or 'Feed global'} · {item.get('published') or item.get('time') or ''}")
+            if not news_items:
+                st.caption("Feed sem manchetes recentes; novas tentativas respeitam o cache de 30 s.")
+        except Exception as exc:
+            news_sources, warnings, loaded_at = [], [type(exc).__name__], None
+            st.caption("Feed rápido indisponível nesta atualização.")
+
+    st.markdown("#### Calendário econômico")
+    events = get_calendar_data() or []
+    today = datetime.now(ZoneInfo("America/Sao_Paulo")).date().isoformat()
+    relevant = []
+    for event in events if isinstance(events, list) else []:
+        if not isinstance(event, dict):
+            continue
+        date_value = str(event.get("date") or event.get("Date") or "")[:10]
+        impact = str(event.get("importance") or event.get("impact") or event.get("Impact") or "").lower()
+        currency = str(event.get("currency") or event.get("País") or event.get("Pais") or "").upper()
+        if date_value == today and (any(x in impact for x in ("high", "medium", "alto", "medio")) or currency in {"USD", "BRL"}):
+            relevant.append(event)
+    if relevant:
+        for event in relevant[:5]:
+            try:
+                reading = interpret_event(event, global_data=global_data)
+            except Exception:
+                reading = {}
+            label = event.get("event") or event.get("Evento") or event.get("name") or "Evento macro"
+            time_label = event.get("time") or event.get("Hora") or ""
+            country = event.get("currency") or event.get("País") or event.get("Pais") or ""
+            st.markdown(f"**{time_label} · {country} · {label}**")
+            actual = event.get("actual") or event.get("Atual") or "—"
+            forecast = event.get("forecast") or event.get("projection") or event.get("Projeção") or event.get("Projecao") or "—"
+            previous = event.get("previous") or event.get("Anterior") or "—"
+            summary = reading.get("operational_summary") or "Aguardando divulgação; atual/projeção/anterior são referências do calendário."
+            st.caption(f"Atual {actual} · Projeção {forecast} · Anterior {previous} · {summary}")
+    else:
+        st.caption("Sem eventos relevantes de hoje no calendário disponível.")
+
+    st.markdown("#### Intraday performance")
+    render_terminal_global_asset_performance_chart()
+    st.caption("Comparativo existente desde 00:00 BRT, candles públicos de 5 min com overlay de ticks WebSocket frescos. Índices, commodities e yields perpétuos são referências sintéticas; não equivalem ao mercado à vista nem a taxas oficiais.")
+
+
 @st.cache_data(ttl=21600, show_spinner=False)
 def _fetch_terminal_b3_profit_price_cached(symbol: str, ticker: str, period: str, has_brapi_key: bool):
     from execution.terminal_b3 import download_profit_vs_price
@@ -15986,14 +16186,15 @@ with st.sidebar:
         _clear_auth_session()
         _auth_rerun()
     st.markdown("### 🧭 Navegação")
-    all_pages = ["📉 Terminal de Trading", "🇧🇷 Terminal B3", "Gama", "🌎 Terminal Global", "FX COMMAND CENTER", "MONITOR MACRO", "🇧🇷 MONITOR BR", "RENDAFIXABR", "Crypto Terminal", "CRIPTODASH", "📺 Terminal Bloomberg", "📰 Market Report", "Market Moving", "WATCHLIST", "WATCHLIST QUANT", "📊 Gráficos Avançados", "⚖️ Painel de Correlação", "🛡️ Gestão de Risco", "⚙️ Painel de Controle"]
+    all_pages = ["📊 Resumo", "📉 Terminal de Trading", "🇧🇷 Terminal B3", "Gama", "🌎 Terminal Global", "FX COMMAND CENTER", "MONITOR MACRO", "🇧🇷 MONITOR BR", "RENDAFIXABR", "Crypto Terminal", "CRIPTODASH", "📺 Terminal Bloomberg", "📰 Market Report", "Market Moving", "WATCHLIST", "WATCHLIST QUANT", "📊 Gráficos Avançados", "⚖️ Painel de Correlação", "🛡️ Gestão de Risco", "⚙️ Painel de Controle"]
     allowed_pages = pages_for_user(_auth_user_email(auth_user), all_pages)
-    default_page = "🌎 Terminal Global" if "🌎 Terminal Global" in allowed_pages else allowed_pages[0]
+    default_page = "📊 Resumo" if "📊 Resumo" in allowed_pages else "🌎 Terminal Global" if "🌎 Terminal Global" in allowed_pages else allowed_pages[0]
     nav_key = "main_page_navigation"
     if st.session_state.get(nav_key) not in allowed_pages:
         st.session_state[nav_key] = default_page
 
     navigation_groups = {
+        "INÍCIO": ["📊 Resumo"],
         "TERMINAIS": [
             "🌎 Terminal Global", "🇧🇷 Terminal B3", "📉 Terminal de Trading",
             "FX COMMAND CENTER", "Crypto Terminal", "CRIPTODASH", "📺 Terminal Bloomberg",
@@ -16076,7 +16277,9 @@ with st.sidebar:
         sidebar_news()
 
 # Roteamento de Páginas
-if page == "📉 Terminal de Trading":
+if page == "📊 Resumo":
+    pagina_resumo()
+elif page == "📉 Terminal de Trading":
     pagina_terminal()
 elif page == "🇧🇷 Terminal B3":
     pagina_terminal_b3()

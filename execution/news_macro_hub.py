@@ -14,6 +14,7 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from time import perf_counter
+from threading import Lock
 from urllib.parse import urlencode
 from datetime import datetime, timezone
 from typing import Any
@@ -27,6 +28,8 @@ from execution.fetch_gdelt_news import _parse_gdelt_datetime
 BR_TZ = ZoneInfo("America/Sao_Paulo")
 CACHE_DIR = ".tmp"
 CACHE_FILE = os.path.join(CACHE_DIR, "news_macro_hub.json")
+TRANSLATION_CACHE_FILE = os.path.join(CACHE_DIR, "macro_news_translation_cache.json")
+_TRANSLATION_CACHE_LOCK = Lock()
 GDELT_API_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
 GOOGLE_NEWS_RSS_URL = "https://news.google.com/rss/search"
 
@@ -157,6 +160,84 @@ def _save_cache(payload: dict[str, Any]) -> None:
             json.dump(payload, f, ensure_ascii=False, indent=2)
     except Exception:
         pass
+
+
+def _translate_macro_text(text: str) -> dict[str, Any]:
+    text = str(text or "").strip()
+    if not text:
+        return {"value": "", "translated": True}
+    try:
+        response = requests.get(
+            "https://translate.googleapis.com/translate_a/single",
+            params={"client": "gtx", "sl": "auto", "tl": "pt", "dt": "t", "q": text},
+            headers={"User-Agent": "Mozilla/5.0 (compatible; TTSMacroHub/1.0)"},
+            timeout=5,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        translated = "".join(part[0] for part in payload[0] if part and part[0]).strip()
+        if translated:
+            return {"value": translated, "translated": True}
+    except Exception:
+        pass
+    return {"value": text, "translated": False}
+
+
+def translate_macro_news_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Translate visible headlines/snippets to Brazilian Portuguese using cached free translation."""
+    copied = [dict(item) for item in items if isinstance(item, dict)]
+    if not copied:
+        return []
+
+    with _TRANSLATION_CACHE_LOCK:
+        try:
+            with open(TRANSLATION_CACHE_FILE, "r", encoding="utf-8") as cache_file:
+                cache = json.load(cache_file)
+            if not isinstance(cache, dict):
+                cache = {}
+        except Exception:
+            cache = {}
+
+    requested_texts = []
+    for item in copied:
+        title = str(item.get("title") or "").strip()
+        summary = str(item.get("summary") or "").strip()
+        if title and title not in cache:
+            requested_texts.append(title)
+        if summary and summary != title and summary not in cache:
+            requested_texts.append(summary)
+
+    unique_texts = list(dict.fromkeys(requested_texts))
+    translated = {}
+    with ThreadPoolExecutor(max_workers=min(8, len(unique_texts) or 1)) as pool:
+        futures = {pool.submit(_translate_macro_text, text): text for text in unique_texts}
+        for future in as_completed(futures):
+            try:
+                translated[futures[future]] = future.result()
+            except Exception:
+                translated[futures[future]] = {"value": futures[future], "translated": False}
+
+    if translated:
+        cache.update(translated)
+        if len(cache) > 1200:
+            cache = dict(list(cache.items())[-1200:])
+        try:
+            os.makedirs(os.path.dirname(TRANSLATION_CACHE_FILE) or ".", exist_ok=True)
+            with _TRANSLATION_CACHE_LOCK:
+                with open(TRANSLATION_CACHE_FILE, "w", encoding="utf-8") as cache_file:
+                    json.dump(cache, cache_file, ensure_ascii=False)
+        except Exception:
+            pass
+
+    for item in copied:
+        title = str(item.get("title") or "").strip()
+        summary = str(item.get("summary") or "").strip()
+        title_result = cache.get(title, {"value": title, "translated": False})
+        summary_result = cache.get(summary, title_result) if summary and summary != title else title_result
+        item["title_pt"] = title_result.get("value") or title
+        item["summary_pt"] = summary_result.get("value") or item["title_pt"]
+        item["translation_ok"] = bool(title_result.get("translated") and summary_result.get("translated"))
+    return copied
 
 
 def _make_id(source: str, title: str, link: str = "") -> str:

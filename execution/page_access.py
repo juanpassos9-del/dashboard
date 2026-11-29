@@ -2,6 +2,7 @@
 
 RESTRICTED_PAGE_ACCESS = {
     "nidia_nalonm@hotmail.com": frozenset({
+        "📊 Resumo",
         "📉 Terminal de Trading",
         "🇧🇷 Terminal B3",
         "🌎 Terminal Global",
@@ -12,6 +13,7 @@ RESTRICTED_PAGE_ACCESS = {
         "CRIPTODASH",
     }),
     "fccarne@terra.com.br": frozenset({
+        "📊 Resumo",
         "📉 Terminal de Trading",
         "🇧🇷 Terminal B3",
         "🌎 Terminal Global",

@@ -5,7 +5,16 @@ from PIL import Image
 from io import BytesIO
 
 from execution.macro_news_art import generate_macro_news_art
-from execution.news_macro_hub import RSS_SOURCES, _classify, _fetch_rss, _google_news_source, _parallel_collect, generate_daily_macro_briefing
+from execution.news_macro_hub import (
+    RSS_SOURCES,
+    TRANSLATION_CACHE_FILE,
+    _classify,
+    _fetch_rss,
+    _google_news_source,
+    _parallel_collect,
+    generate_daily_macro_briefing,
+    translate_macro_news_items,
+)
 
 
 def test_google_news_source_reads_structured_publisher():
@@ -66,6 +75,39 @@ def test_parallel_collection_preserves_task_order():
     rows = _parallel_collect([slow_first, fast_second], max_workers=2)
 
     assert [row["title"] for row in rows] == ["first", "second"]
+
+
+def test_macro_news_translation_is_cached_and_keeps_original(monkeypatch, tmp_path):
+    monkeypatch.setattr("execution.news_macro_hub.TRANSLATION_CACHE_FILE", str(tmp_path / "translations.json"))
+    calls = []
+
+    class TranslationResponse:
+        def __init__(self, text):
+            self.text = text
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return [[[f"PT: {self.text}", self.text, None, None]], None, "en"]
+
+    def fake_get(_url, params, **_kwargs):
+        calls.append(params["q"])
+        return TranslationResponse(params["q"])
+
+    monkeypatch.setattr("execution.news_macro_hub.requests.get", fake_get)
+    original = {"title": "Fed holds rates", "summary": "Policy remains restrictive.", "id": "story-1"}
+
+    first = translate_macro_news_items([original])[0]
+    second = translate_macro_news_items([original])[0]
+
+    assert first["title_pt"] == "PT: Fed holds rates"
+    assert first["summary_pt"] == "PT: Policy remains restrictive."
+    assert first["translation_ok"] is True
+    assert original["title"] == "Fed holds rates"
+    assert second["title_pt"] == first["title_pt"]
+    assert calls == ["Fed holds rates", "Policy remains restrictive."]
+    assert TRANSLATION_CACHE_FILE.endswith("macro_news_translation_cache.json")
 
 
 def test_classification_marks_brazil_politics_and_recent_breaking_news():
