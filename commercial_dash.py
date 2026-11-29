@@ -10811,6 +10811,9 @@ def _resumo_focus_snapshot():
 @st.fragment(run_every=10)
 def render_resumo_daily_analysis():
     """Terminal-style cross-asset briefing with compact headline context."""
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
+
     quotes, _ = _resumo_focus_snapshot()
     now = datetime.now(ZoneInfo("America/Sao_Paulo"))
     changes = {}
@@ -10900,6 +10903,64 @@ def render_resumo_daily_analysis():
     read_col, news_col = st.columns([1.25, 0.85], gap="large")
     with read_col:
         st.markdown("#### Leitura cruzada")
+        fig = make_subplots(
+            rows=2, cols=1, shared_xaxes=False, vertical_spacing=0.24,
+            subplot_titles=("Preços e moedas · variação %", "Treasuries · variação em bps"),
+        )
+        price_keys = ("SPX", "DXY", "EURUSD", "AUDJPY", "EWZ", "USDBRL", "6L")
+        yield_keys = ("US02Y", "US10Y", "US30Y")
+        bar_colors = {"positive": "#20C997", "negative": "#F05D68", "neutral": "#8B98A8"}
+
+        def add_move_bars(keys, row, yield_axis=False):
+            labels, values, colors, custom = [], [], [], []
+            for key in keys:
+                item = changes[key]
+                raw_value = item["delta"] * 100 if yield_axis and item["delta"] is not None else item["pct"]
+                if raw_value is None:
+                    continue
+                quote = quotes.get(key) or {}
+                labels.append(item["label"])
+                values.append(raw_value)
+                colors.append(bar_colors["positive"] if raw_value > 0 else bar_colors["negative"] if raw_value < 0 else bar_colors["neutral"])
+                custom.append([
+                    f"{item['price']:.3f}%" if item["kind"] == "yield" else f"{item['price']:,.4f}" if key == "6L" else f"{item['price']:,.4f}" if item["price"] < 100 else f"{item['price']:,.2f}",
+                    f"{item['reference']:.3f}%" if yield_axis and item["reference"] is not None else f"{item['reference']:,.4f}" if item["reference"] is not None else "indisponível",
+                    item["source"], item["age_label"], item["basis"],
+                ])
+            if not values:
+                return
+            value_fmt = "%{x:+.1f} bps" if yield_axis else "%{x:+.2f}%"
+            hover = (
+                f"<b>%{{y}}</b><br>Variação: {value_fmt}<br>Atual: %{{customdata[0]}}"
+                "<br>Fechamento: %{customdata[1]}<br>Fonte: %{customdata[2]}"
+                "<br>Idade: %{customdata[3]}<br>Base: %{customdata[4]}<extra></extra>"
+            )
+            fig.add_trace(go.Bar(
+                x=values, y=labels, orientation="h", marker_color=colors,
+                customdata=custom, text=[f"{value:+.1f}" if yield_axis else f"{value:+.2f}%" for value in values],
+                textposition="outside", cliponaxis=False, hovertemplate=hover,
+                showlegend=False,
+            ), row=row, col=1)
+
+        add_move_bars(price_keys, 1)
+        add_move_bars(yield_keys, 2, yield_axis=True)
+        fig.add_vline(x=0, line_color="#64748B", line_dash="dot", line_width=1, row=1, col=1)
+        fig.add_vline(x=0, line_color="#64748B", line_dash="dot", line_width=1, row=2, col=1)
+        fig.update_layout(
+            template="plotly_dark", height=490, margin={"l": 8, "r": 34, "t": 58, "b": 8},
+            paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="#0d1219",
+            bargap=0.34, showlegend=False, hoverlabel={"bgcolor": "#111923", "font_size": 12},
+        )
+        fig.update_xaxes(showgrid=True, gridcolor="#26313e", zeroline=False, row=1, col=1, title_text="Variação (%)")
+        fig.update_xaxes(showgrid=True, gridcolor="#26313e", zeroline=False, row=2, col=1, title_text="Pontos-base")
+        fig.update_yaxes(showgrid=False, autorange="reversed", row=1, col=1)
+        fig.update_yaxes(showgrid=False, autorange="reversed", row=2, col=1)
+        fig.update_annotations(font={"size": 12, "color": "#C7D2E0"})
+        if fig.data:
+            st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False}, key="resumo_cross_asset_histogram")
+            st.caption("Passe o cursor nas barras para ver preço atual, referência, fonte, idade e base de comparação.")
+        else:
+            st.info("Histograma aguardando cotações com referência disponível.")
         st.markdown(f"**JUROS EUA · {stress_level(('US02Y', 'US10Y', 'US30Y'), 3, 8, yields=True)}**")
         st.markdown("  \n".join(quote_line(key) for key in ("US02Y", "US10Y", "US30Y")))
         st.markdown(f"**DÓLAR E FX · {stress_level(('DXY', 'EURUSD', 'AUDJPY'), 0.35, 0.9)}**")
