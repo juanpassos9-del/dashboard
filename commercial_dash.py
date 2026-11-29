@@ -10589,12 +10589,17 @@ def render_resumo_quote_boards(br_rows):
         ("AAPL", "Apple"), ("MSFT", "Microsoft"), ("GOOGL", "Alphabet"),
         ("AMZN", "Amazon"), ("META", "Meta"), ("NVDA", "NVIDIA"), ("TSLA", "Tesla"),
     ]
+    commodity_specs = [
+        (("GC=F", "GOLD", "OURO"), "Ouro"),
+        (("BZ=F", "BRENT OIL", "BRENT"), "Petróleo Brent"),
+        (("CL=F", "WTI OIL", "WTI"), "Petróleo WTI"),
+    ]
     quote_history = dict(st.session_state.get("resumo_quote_history", {}))
     pulse_until = dict(st.session_state.get("resumo_quote_pulse_until", {}))
     pulse_direction = dict(st.session_state.get("resumo_quote_pulse_direction", {}))
     now_mono = time.monotonic()
 
-    def quote_card(symbol, name, price, change, source, live=False, weekly=None):
+    def quote_card(symbol, name, price, change, source, live=False, weekly=None, currency="$"):
         if price is None:
             return ""
         try:
@@ -10609,7 +10614,7 @@ def render_resumo_quote_boards(br_rows):
         quote_history[symbol] = price_value
         pulse = f" pulse-{pulse_direction.get(symbol, '')}" if live and now_mono < pulse_until.get(symbol, 0) else ""
         move_class = "positive" if change_value is not None and change_value >= 0 else "negative"
-        price_label = f"${price_value:,.2f}" if live else f"R$ {price_value:,.2f}"
+        price_label = f"{currency.strip()} {price_value:,.2f}"
         change_label = f"{change_value:+.2f}%" if change_value is not None else "sem variação"
         sublabel = "5 pregões " + (f"{float(weekly):+.2f}%" if weekly is not None else "—") if weekly is not None or not live else source
         source_label = "WS AO VIVO" if live else source
@@ -10626,7 +10631,7 @@ def render_resumo_quote_boards(br_rows):
     st.markdown("#### Grades de cotações")
     st.markdown("""
     <style>
-      .resumo-boards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+      .resumo-boards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:start}
       .resumo-board{min-width:0;border:1px solid #273241;border-radius:7px;background:#0d1219;padding:12px}
       .resumo-board-title{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 0 10px;color:#f1f5f9;font-size:.94rem;font-weight:800}
       .resumo-board-meta{color:#91a0b2;font-size:.65rem;font-weight:600}
@@ -10644,7 +10649,8 @@ def render_resumo_quote_boards(br_rows):
       @keyframes resumo-pulse-up{0%,100%{background:#111923;border-color:#26313e}25%,65%{background:#10382b;border-color:#20c98b;box-shadow:0 0 14px #18c78b35}45%{background:#17251f}}
       @keyframes resumo-pulse-down{0%,100%{background:#111923;border-color:#26313e}25%,65%{background:#3a2026;border-color:#f05d68;box-shadow:0 0 14px #f05d6838}45%{background:#281d22}}
       .resumo-quote.pulse-up{animation:resumo-pulse-up 1.5s ease-out both}.resumo-quote.pulse-down{animation:resumo-pulse-down 1.5s ease-out both}
-      @media(max-width:900px){.resumo-boards{grid-template-columns:1fr}.resumo-quote-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+      @media(max-width:1100px){.resumo-boards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+      @media(max-width:700px){.resumo-boards{grid-template-columns:1fr}.resumo-quote-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
       @media(prefers-reduced-motion:reduce){.resumo-quote.pulse-up,.resumo-quote.pulse-down{animation:none}}
     </style>
     """, unsafe_allow_html=True)
@@ -10658,14 +10664,27 @@ def render_resumo_quote_boards(br_rows):
         age = quote.get("age_seconds")
         if live and age is not None:
             source = f"{source} · {int(age)}s · {quote.get('market_type') or 'perpétuo'}"
-        world_cards.append(quote_card(symbol.replace("^", ""), name, price, change, source, live=live))
+        world_cards.append(quote_card(symbol.replace("^", ""), name, price, change, source, live=live, currency="$"))
+
+    quote_assets = [row for rows in categories.values() if isinstance(rows, list) for row in rows if isinstance(row, dict)]
+    commodity_cards = []
+    for aliases, name in commodity_specs:
+        quote = _resumo_match_quote(quote_assets, aliases)
+        price = quote.get("price") or quote.get("regular_price") or quote.get("last_price")
+        change = quote.get("change") if quote.get("change") is not None else quote.get("change_24h")
+        source = quote.get("source") or "Snapshot / fallback"
+        live = bool(quote.get("is_realtime")) and "WebSocket" in str(source)
+        age = quote.get("age_seconds")
+        if live and age is not None:
+            source = f"{source} · {int(age)}s · {quote.get('market_type') or 'perpétuo'}"
+        commodity_cards.append(quote_card(aliases[0], name, price, change, source, live=live, currency="$"))
 
     brazil_cards = []
     for row in br_rows or []:
         brazil_cards.append(quote_card(
             row["symbol"], row["symbol"], row.get("price"), row.get("change_1d"),
             f"Yahoo diário · {row.get('date') or 'sessão recente'}", live=False,
-            weekly=row.get("change_5d"),
+            weekly=row.get("change_5d"), currency="R$",
         ))
     brazil_session = max((row.get("date", "") for row in br_rows or []), default="sem dado")
     world_source_note = "WS Binance / OKX / BingX · ações tokenizadas e índices perpétuos sintéticos"
@@ -10678,6 +10697,9 @@ def render_resumo_quote_boards(br_rows):
         f"<section class='resumo-board'><h3 class='resumo-board-title'>Brasil <span class='resumo-board-meta'>fechamento</span></h3>"
         f"<div class='resumo-quote-grid'>{''.join(brazil_cards) or '<div class=\"resumo-quote-name\">Cotações B3 indisponíveis</div>'}</div>"
         f"<div class='resumo-board-meta' style='margin-top:9px'>{html.escape(brazil_source_note)}</div></section>"
+        f"<section class='resumo-board'><h3 class='resumo-board-title'>Commodities <span class='resumo-board-meta'>ouro · Brent · WTI</span></h3>"
+        f"<div class='resumo-quote-grid'>{''.join(commodity_cards) or '<div class=\"resumo-quote-name\">Cotações indisponíveis</div>'}</div>"
+        "<div class='resumo-board-meta' style='margin-top:9px'>WebSocket quando disponível · proxies sintéticos identificados na origem</div></section>"
         "</div>",
         unsafe_allow_html=True,
     )
@@ -10697,6 +10719,9 @@ RESUMO_FOCUS_ASSETS = (
     {"key": "EWZ", "label": "EWZ", "kind": "price", "aliases": ("EWZ", "EWZ (BRAZIL ETF)")},
     {"key": "USDBRL", "label": "USD/BRL", "kind": "price", "aliases": ("BRL=X", "USDBRL", "USD/BRL", "USDBRL (COMERCIAL)")},
     {"key": "6L", "label": "6L · Real CME", "kind": "price", "aliases": ("6L=F", "6L", "6L (REAL CME)")},
+    {"key": "GOLD", "label": "Ouro", "kind": "price", "aliases": ("GC=F", "GOLD", "OURO")},
+    {"key": "BRENT", "label": "Petróleo Brent", "kind": "price", "aliases": ("BZ=F", "BRENT OIL", "BRENT")},
+    {"key": "WTI", "label": "Petróleo WTI", "kind": "price", "aliases": ("CL=F", "WTI OIL", "WTI")},
 )
 
 
@@ -10865,6 +10890,9 @@ def render_resumo_daily_analysis():
     sixl = changes["6L"]["pct"]
     audjpy = changes["AUDJPY"]["pct"]
     ewz = changes["EWZ"]["pct"]
+    gold = changes["GOLD"]["pct"]
+    brent = changes["BRENT"]["pct"]
+    wti = changes["WTI"]["pct"]
     yield_moves = [changes[key]["delta"] * 100 for key in ("US02Y", "US10Y", "US30Y") if changes[key]["delta"] is not None]
 
     def quote_line(key):
@@ -10907,7 +10935,7 @@ def render_resumo_daily_analysis():
             rows=2, cols=1, shared_xaxes=False, vertical_spacing=0.24,
             subplot_titles=("Preços e moedas · variação %", "Treasuries · variação em bps"),
         )
-        price_keys = ("SPX", "DXY", "EURUSD", "AUDJPY", "EWZ", "USDBRL", "6L")
+        price_keys = ("SPX", "DXY", "EURUSD", "AUDJPY", "EWZ", "USDBRL", "6L", "GOLD", "BRENT", "WTI")
         yield_keys = ("US02Y", "US10Y", "US30Y")
         bar_colors = {"positive": "#20C997", "negative": "#F05D68", "neutral": "#8B98A8"}
 
@@ -10947,7 +10975,7 @@ def render_resumo_daily_analysis():
         fig.add_vline(x=0, line_color="#64748B", line_dash="dot", line_width=1, row=1, col=1)
         fig.add_vline(x=0, line_color="#64748B", line_dash="dot", line_width=1, row=2, col=1)
         fig.update_layout(
-            template="plotly_dark", height=490, margin={"l": 8, "r": 34, "t": 58, "b": 8},
+            template="plotly_dark", height=560, margin={"l": 8, "r": 34, "t": 58, "b": 8},
             paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="#0d1219",
             bargap=0.34, showlegend=False, hoverlabel={"bgcolor": "#111923", "font_size": 12},
         )
@@ -10978,6 +11006,20 @@ def render_resumo_daily_analysis():
         if ewz is not None and usdb is not None:
             confirmation = (ewz > 0 and usdb < 0) or (ewz < 0 and usdb > 0)
             st.caption(f"EWZ e USD/BRL {'apontam uma leitura cruzada alinhada' if confirmation else 'divergem na leitura de Brasil'}; sessões e instrumentos não são idênticos.")
+        st.markdown(f"**COMMODITIES · {stress_level(('GOLD', 'BRENT', 'WTI'), 0.7, 1.5)}**")
+        st.markdown("  \n".join(quote_line(key) for key in ("GOLD", "BRENT", "WTI")))
+        if gold is not None or brent is not None or wti is not None:
+            gold_read = "ouro avança, compatível com procura por proteção neste recorte" if gold is not None and gold > 0.3 else "ouro recua" if gold is not None and gold < -0.3 else "ouro sem deslocamento relevante" if gold is not None else "ouro sem dado comparável"
+            oil_moves = [value for value in (brent, wti) if value is not None]
+            if oil_moves and all(value > 0.3 for value in oil_moves):
+                oil_read = "petróleo sobe nos referenciais disponíveis, elevando atenção para energia/inflação"
+            elif oil_moves and all(value < -0.3 for value in oil_moves):
+                oil_read = "petróleo recua nos referenciais disponíveis, aliviando pressão de energia no recorte"
+            elif oil_moves:
+                oil_read = "Brent e WTI divergem ou têm movimento contido"
+            else:
+                oil_read = "petróleo sem dado comparável"
+            st.caption(f"Contexto: {gold_read}; {oil_read}. Movimentos não identificam, isoladamente, causa nem direção futura.")
         st.caption(f"WebSocket fresco: {available_live}/{len(RESUMO_FOCUS_ASSETS)} ativos. Perpétuos sintéticos são proxies, não cotações oficiais à vista; a classificação de pressão é descritiva, não um sinal de operação.")
 
     with news_col:
@@ -11175,6 +11217,9 @@ def _render_resumo_executive_summary(global_data, all_quotes, events, now):
         "USDBRL": (("BRL=X", "USDBRL", "USD/BRL", "USDBRL (COMERCIAL)"), False),
         "6L": (("6L=F", "6L", "6L (REAL CME)"), False),
         "BTC": (("BTC-USD", "BTC", "BTCUSDT", "BITCOIN"), False),
+        "GOLD": (("GC=F", "GOLD", "OURO"), False),
+        "BRENT": (("BZ=F", "BRENT OIL", "BRENT"), False),
+        "WTI": (("CL=F", "WTI OIL", "WTI"), False),
     }
     moves = {key: _resumo_executive_value(all_quotes, aliases, is_yield=is_yield) for key, (aliases, is_yield) in specs.items()}
 
@@ -11264,12 +11309,13 @@ def _render_resumo_executive_summary(global_data, all_quotes, events, now):
         ("TREASURIES EUA", rates_read, f"2Y {move_text('US02Y')} · 10Y {move_text('US10Y')} · 30Y {move_text('US30Y')}", "neutral"),
         ("DÓLAR & FX", f"DXY {move_text('DXY')}", f"EUR/USD {move_text('EURUSD')} · AUD/JPY {move_text('AUDJPY')}", "neutral"),
         ("BRASIL", brazil_read, f"EWZ {move_text('EWZ')} · USD/BRL {move_text('USDBRL')} · 6L {move_text('6L')}", "neutral"),
+        ("COMMODITIES", f"Ouro {move_text('GOLD')}", f"Brent {move_text('BRENT')} · WTI {move_text('WTI')}", "neutral"),
         ("PRÓXIMO EVENTO", event_name, next_label, "event"),
     ]
     st.markdown("### Mercado em 30 segundos")
     st.markdown("""
     <style>
-      .resumo-exec-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:4px 0 6px}
+      .resumo-exec-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin:4px 0 6px}
       .resumo-exec-tile{min-width:0;border-top:2px solid #324255;padding:9px 10px 8px;background:#0d131b}
       .resumo-exec-tile.event{border-color:#F4C95D}
       .resumo-exec-label{font-size:.57rem;font-weight:850;color:#8fa0b3;letter-spacing:.04em}
@@ -11291,7 +11337,7 @@ def _render_resumo_executive_summary(global_data, all_quotes, events, now):
     )
     st.caption(
         "Fontes e idades: "
-        + " · ".join(f"{key} {quote_origin(key)}" for key in ("SPX", "US10Y", "DXY", "EURUSD", "AUDJPY", "EWZ", "USDBRL", "6L", "BTC"))
+        + " · ".join(f"{key} {quote_origin(key)}" for key in ("SPX", "US10Y", "DXY", "EURUSD", "AUDJPY", "EWZ", "USDBRL", "6L", "BTC", "GOLD", "BRENT", "WTI"))
     )
 
 
