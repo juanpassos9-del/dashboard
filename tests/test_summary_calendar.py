@@ -1,6 +1,7 @@
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
-from execution.summary_calendar import split_summary_calendar_events
+from execution.summary_calendar import find_next_summary_event, split_summary_calendar_events
 
 
 def test_summary_calendar_splits_today_and_upcoming_events_by_impact():
@@ -41,3 +42,28 @@ def test_empty_or_missing_calendar_returns_empty_agendas():
     assert not today and not upcoming
     assert week_start == date(2026, 11, 30)
     assert week_end == date(2026, 12, 6)
+
+
+def test_finds_next_relevant_event_and_ignores_past_and_low_impact():
+    events = [
+        {"date": "2026-12-01", "time": "09:00", "impact": "HIGH", "event": "Past"},
+        {"date": "2026-12-01", "time": "15:00", "impact": "LOW", "event": "Low"},
+        {"date": "2026-12-01", "time": "16:30", "impact": "MEDIUM", "event": "Payrolls"},
+        {"date": "2026-12-02", "time": "08:30", "impact": "HIGH", "event": "CPI"},
+    ]
+    now = datetime(2026, 12, 1, 16, 0, tzinfo=ZoneInfo("America/Sao_Paulo"))
+
+    event, event_at = find_next_summary_event(events, now)
+
+    assert event["event"] == "Payrolls"
+    assert event_at == datetime(2026, 12, 1, 16, 30, tzinfo=ZoneInfo("America/Sao_Paulo"))
+
+
+def test_next_event_handles_unknown_time_on_today_as_upcoming():
+    events = [{"date": "2026-12-01", "time": "All Day", "impact": "HIGH", "event": "Leilão"}]
+    now = datetime(2026, 12, 1, 9, 0, tzinfo=ZoneInfo("America/Sao_Paulo"))
+
+    event, event_at = find_next_summary_event(events, now)
+
+    assert event["event"] == "Leilão"
+    assert event_at == now

@@ -11124,6 +11124,177 @@ def render_resumo_crypto_panel():
         st.caption("O regime e as métricas on-chain do BTC continuam sob demanda para evitar chamadas externas pesadas na abertura do Resumo.")
 
 
+def _resumo_executive_value(assets, aliases, *, is_yield=False):
+    quote = _resumo_match_quote(assets, aliases)
+    if not quote:
+        return {"quote": {}, "change": None, "label": "sem cotação", "source": "fonte indisponível"}
+    try:
+        price_raw = quote.get("price") or quote.get("regular_price") or quote.get("last_price")
+        reference_raw = quote.get("prev_close") or quote.get("regular_prev_close") or quote.get("previous_close")
+        price = float(price_raw)
+        reference = float(reference_raw)
+        delta = price - reference
+        change = delta * 100 if is_yield else delta / reference * 100
+        label = f"{change:+.1f} bps" if is_yield else f"{change:+.2f}%"
+    except (TypeError, ValueError, ZeroDivisionError, OverflowError):
+        try:
+            field = "change_bps" if is_yield else "change"
+            fallback_change = quote.get(field)
+            if fallback_change is None:
+                fallback_change = quote.get("change_24h")
+            change = float(fallback_change)
+            label = f"{change:+.1f} bps*" if is_yield else f"{change:+.2f}%*"
+        except (TypeError, ValueError, OverflowError):
+            change, label = None, "sem variação comparável"
+    try:
+        age_seconds = float(quote.get("age_seconds"))
+        age_label = f"{int(age_seconds)}s" if age_seconds < 60 else f"{int(age_seconds // 60)}min"
+    except (TypeError, ValueError, OverflowError):
+        age_label = "idade n/d"
+    return {
+        "quote": quote,
+        "change": change,
+        "label": label,
+        "source": str(quote.get("source") or "fonte não identificada"),
+        "age": age_label,
+    }
+
+
+def _render_resumo_executive_summary(global_data, all_quotes, events, now):
+    from execution.summary_calendar import find_next_summary_event
+
+    specs = {
+        "SPX": (("^GSPC", "S&P 500", "SPX"), False),
+        "US02Y": (("US02Y", "FRED:DGS2", "US 02Y (YIELD)", "US TREASURY 2Y"), True),
+        "US10Y": (("US10Y", "^TNX", "US 10Y (YIELD)", "US TREASURY 10Y"), True),
+        "US30Y": (("US30Y", "^TYX", "US 30Y (YIELD)", "US TREASURY 30Y"), True),
+        "DXY": (("DX-Y.NYB", "DXY", "DXY (DÓLAR INDEX)"), False),
+        "EURUSD": (("EURUSD=X", "EURUSD", "EUR/USD"), False),
+        "AUDJPY": (("AUDJPY=X", "AUDJPY", "AUD/JPY"), False),
+        "EWZ": (("EWZ", "EWZ (BRAZIL ETF)"), False),
+        "USDBRL": (("BRL=X", "USDBRL", "USD/BRL", "USDBRL (COMERCIAL)"), False),
+        "6L": (("6L=F", "6L", "6L (REAL CME)"), False),
+        "BTC": (("BTC-USD", "BTC", "BTCUSDT", "BITCOIN"), False),
+    }
+    moves = {key: _resumo_executive_value(all_quotes, aliases, is_yield=is_yield) for key, (aliases, is_yield) in specs.items()}
+
+    spx, dxy = moves["SPX"]["change"], moves["DXY"]["change"]
+    if spx is not None and dxy is not None:
+        global_read = "ações firmes, dólar global cedendo" if spx > 0 and dxy < 0 else "ações pressionadas, dólar global firme" if spx < 0 and dxy > 0 else "ações e dólar com sinais mistos"
+    elif spx is not None:
+        global_read = f"S&P 500 {moves['SPX']['label']}"
+    else:
+        global_read = "dados globais insuficientes"
+
+    yield_values = [moves[key]["change"] for key in ("US02Y", "US10Y", "US30Y") if moves[key]["change"] is not None]
+    if yield_values and all(value > 0 for value in yield_values):
+        rates_read = "yields subindo nos vértices disponíveis"
+    elif yield_values and all(value < 0 for value in yield_values):
+        rates_read = "yields cedendo nos vértices disponíveis"
+    elif yield_values:
+        rates_read = "movimento divergente entre vértices"
+    else:
+        rates_read = "yields sem variação comparável"
+
+    ewz, usdb = moves["EWZ"]["change"], moves["USDBRL"]["change"]
+    if ewz is not None and usdb is not None:
+        brazil_read = "EWZ e câmbio alinhados" if (ewz > 0 > usdb or ewz < 0 < usdb) else "EWZ e câmbio divergem"
+    else:
+        brazil_read = "cesta Brasil incompleta"
+
+    next_event, next_at = find_next_summary_event(events, now)
+    if next_event:
+        event_name = str(next_event.get("event") or next_event.get("Evento") or next_event.get("name") or "Evento macro")
+        event_currency = str(next_event.get("currency") or next_event.get("País") or next_event.get("Pais") or "")
+        event_impact = str(next_event.get("impact") or next_event.get("importance") or "").upper()
+        raw_time = str(next_event.get("time") or next_event.get("Hora") or "")
+        time_label = raw_time[:5] if re.match(r"^\d{1,2}:\d{2}", raw_time) else "horário n/d"
+        event_date_label = "Hoje" if next_at.date() == now.date() else next_at.strftime("%d/%m")
+        next_label = f"{event_date_label} · {time_label} · {event_currency} · {event_impact}"
+    else:
+        event_name = "Sem próximo evento alto/médio na agenda carregada"
+        next_label = "Janela restante da semana"
+
+    try:
+        freshness = get_source_health()
+    except Exception:
+        freshness = {}
+    calendar_health = freshness.get("Investing Calendar") or {}
+    calendar_age = calendar_health.get("age_seconds")
+    if calendar_health.get("status") == "ok" and calendar_age is not None and calendar_age <= 3600:
+        calendar_fresh_label = f"Investing.com verificado há {int(calendar_age // 60)} min"
+    elif freshness.get("Calendario Cache"):
+        calendar_fresh_label = "calendário em cache · idade da origem não confirmada"
+    elif calendar_health:
+        calendar_fresh_label = "última consulta ao calendário falhou ou está antiga"
+    else:
+        calendar_fresh_label = "horário da origem do calendário não informado"
+
+    live_quotes = []
+    for value in moves.values():
+        quote = value["quote"]
+        try:
+            live_age = float(quote.get("age_seconds"))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if quote.get("is_realtime") and live_age <= 20:
+            live_quotes.append(quote)
+    snapshot_age = _global_market_payload_age_seconds(global_data) if isinstance(global_data, dict) else None
+    if snapshot_age is None:
+        snapshot_fresh_label = "idade do snapshot n/d"
+    elif snapshot_age < 60:
+        snapshot_fresh_label = f"snapshot há {int(snapshot_age)}s"
+    else:
+        snapshot_fresh_label = f"snapshot há {int(snapshot_age // 60)}min"
+
+    def move_text(key):
+        return moves[key]["label"]
+
+    def quote_origin(key):
+        quote = moves[key]["quote"]
+        source = moves[key]["source"]
+        age = moves[key].get("age") or "idade n/d"
+        if quote.get("is_realtime"):
+            return f"{source} · {age}"
+        basis = "base móvel da fonte" if moves[key]["label"].endswith("*") else "fechamento anterior"
+        return f"{source} · {basis} · {age}"
+
+    cards = [
+        ("RISCO GLOBAL", global_read, f"S&P 500 {move_text('SPX')} · BTC {move_text('BTC')}", "neutral"),
+        ("TREASURIES EUA", rates_read, f"2Y {move_text('US02Y')} · 10Y {move_text('US10Y')} · 30Y {move_text('US30Y')}", "neutral"),
+        ("DÓLAR & FX", f"DXY {move_text('DXY')}", f"EUR/USD {move_text('EURUSD')} · AUD/JPY {move_text('AUDJPY')}", "neutral"),
+        ("BRASIL", brazil_read, f"EWZ {move_text('EWZ')} · USD/BRL {move_text('USDBRL')} · 6L {move_text('6L')}", "neutral"),
+        ("PRÓXIMO EVENTO", event_name, next_label, "event"),
+    ]
+    st.markdown("### Mercado em 30 segundos")
+    st.markdown("""
+    <style>
+      .resumo-exec-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:4px 0 6px}
+      .resumo-exec-tile{min-width:0;border-top:2px solid #324255;padding:9px 10px 8px;background:#0d131b}
+      .resumo-exec-tile.event{border-color:#F4C95D}
+      .resumo-exec-label{font-size:.57rem;font-weight:850;color:#8fa0b3;letter-spacing:.04em}
+      .resumo-exec-value{font-size:.78rem;font-weight:850;color:#eef3f8;margin-top:5px;line-height:1.25}
+      .resumo-exec-detail{font-size:.62rem;color:#9aa9b9;margin-top:4px;line-height:1.35}
+      @media(max-width:1100px){.resumo-exec-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+      @media(max-width:680px){.resumo-exec-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+    </style>
+    """, unsafe_allow_html=True)
+    cards_html = "".join(
+        f"<article class='resumo-exec-tile {kind}'><div class='resumo-exec-label'>{html.escape(title)}</div>"
+        f"<div class='resumo-exec-value'>{html.escape(value)}</div><div class='resumo-exec-detail'>{html.escape(detail)}</div></article>"
+        for title, value, detail, kind in cards
+    )
+    st.markdown(f"<div class='resumo-exec-grid'>{cards_html}</div>", unsafe_allow_html=True)
+    st.caption(
+        f"Snapshot: {snapshot_fresh_label} · WebSocket fresco em {len(live_quotes)}/{len(moves)} fatores · agenda: {calendar_fresh_label}. "
+        "Leitura descritiva; o percentual usa fechamento anterior quando disponível, e cada classe pode ter sessão/base diferente."
+    )
+    st.caption(
+        "Fontes e idades: "
+        + " · ".join(f"{key} {quote_origin(key)}" for key in ("SPX", "US10Y", "DXY", "EURUSD", "AUDJPY", "EWZ", "USDBRL", "6L", "BTC"))
+    )
+
+
 def _render_resumo_calendar_panel(events, today, global_data):
     from execution.macro_calendar_ai import interpret_event
     from execution.summary_calendar import split_summary_calendar_events
@@ -11225,6 +11396,13 @@ def pagina_resumo():
         live_events = fetch_investing_calendar_live() or []
         if live_events:
             events = live_events
+
+    _render_resumo_executive_summary(
+        global_data,
+        all_quotes,
+        events,
+        datetime.now(ZoneInfo("America/Sao_Paulo")),
+    )
 
     st.markdown("### Notícias e agenda de mercado")
     mural_col, feed_col, calendar_col = st.columns([1.2, 0.95, 0.9], gap="medium")

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 
@@ -51,3 +51,29 @@ def split_summary_calendar_events(
         if week_start <= _event_date(event) <= week_end
     ]
     return sorted(today_events, key=_sort_key), sorted(week_events, key=_sort_key), week_start, week_end
+
+
+def find_next_summary_event(
+    events: list[dict[str, Any]] | None,
+    now: datetime,
+) -> tuple[dict[str, Any] | None, datetime | None]:
+    """Find the next high/medium event using the dashboard's local timezone."""
+    candidates: list[tuple[datetime, dict[str, Any]]] = []
+    for event in events or []:
+        if not isinstance(event, dict) or not _is_relevant(event):
+            continue
+        event_day = _event_date(event)
+        if event_day is None or event_day < now.date():
+            continue
+        raw_time = str(event.get("time") or event.get("Hora") or "")[:5]
+        try:
+            parsed_time = time.fromisoformat(raw_time)
+        except ValueError:
+            parsed_time = now.timetz().replace(tzinfo=None) if event_day == now.date() else time.min
+        event_at = datetime.combine(event_day, parsed_time, tzinfo=now.tzinfo)
+        if event_at >= now:
+            candidates.append((event_at, event))
+    if not candidates:
+        return None, None
+    event_at, event = min(candidates, key=lambda row: row[0])
+    return event, event_at
