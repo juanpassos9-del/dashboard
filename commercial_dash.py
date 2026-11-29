@@ -10686,6 +10686,287 @@ def render_resumo_quote_boards(br_rows):
     st.session_state["resumo_quote_pulse_direction"] = pulse_direction
 
 
+RESUMO_FOCUS_ASSETS = (
+    {"key": "US02Y", "label": "Treasury 2Y", "kind": "yield", "aliases": ("US02Y", "FRED:DGS2", "US 02Y (YIELD)", "US TREASURY 2Y")},
+    {"key": "US10Y", "label": "Treasury 10Y", "kind": "yield", "aliases": ("US10Y", "^TNX", "US 10Y (YIELD)", "US TREASURY 10Y")},
+    {"key": "US30Y", "label": "Treasury 30Y", "kind": "yield", "aliases": ("US30Y", "^TYX", "US 30Y (YIELD)", "US TREASURY 30Y")},
+    {"key": "DXY", "label": "DXY", "kind": "price", "aliases": ("DX-Y.NYB", "DXY", "DXY (DÓLAR INDEX)")},
+    {"key": "SPX", "label": "S&P 500", "kind": "price", "aliases": ("^GSPC", "S&P 500", "SPX")},
+    {"key": "EURUSD", "label": "EUR/USD", "kind": "price", "aliases": ("EURUSD=X", "EURUSD", "EUR/USD")},
+    {"key": "AUDJPY", "label": "AUD/JPY", "kind": "price", "aliases": ("AUDJPY=X", "AUDJPY", "AUD/JPY")},
+    {"key": "EWZ", "label": "EWZ", "kind": "price", "aliases": ("EWZ", "EWZ (BRAZIL ETF)")},
+    {"key": "USDBRL", "label": "USD/BRL", "kind": "price", "aliases": ("BRL=X", "USDBRL", "USD/BRL", "USDBRL (COMERCIAL)")},
+    {"key": "6L", "label": "6L · Real CME", "kind": "price", "aliases": ("6L=F", "6L", "6L (REAL CME)")},
+)
+
+
+def _resumo_match_quote(assets, aliases):
+    wanted = {unicodedata.normalize("NFKD", str(value)).encode("ascii", "ignore").decode().casefold().replace(" ", "") for value in aliases}
+    for item in assets:
+        values = [item.get(field) for field in ("symbol", "ticker", "name", "display_symbol", "underlying", "source_symbol")]
+        normalized = {
+            unicodedata.normalize("NFKD", str(value)).encode("ascii", "ignore").decode().casefold().replace(" ", "")
+            for value in values if value
+        }
+        if wanted & normalized:
+            return item
+    return {}
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def _fetch_resumo_audjpy_rest(instrument: str):
+    """Small, cached BingX-only fallback; avoid loading the full CryptoDash universe."""
+    from execution.crypto_common import request_json, safe_float
+
+    payload, _ = request_json(
+        "https://open-api.bingx.com/openApi/swap/v2/quote/ticker",
+        params={"symbol": instrument},
+        timeout=5,
+    )
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if isinstance(data, dict):
+        candidates = [data]
+    elif isinstance(data, list):
+        candidates = data
+    else:
+        candidates = []
+    item = next((row for row in candidates if str(row.get("symbol") or instrument).upper() == instrument.upper()), None)
+    if not item:
+        return {}
+    price = safe_float(item.get("lastPrice") or item.get("last_price"))
+    if not price or price <= 0:
+        return {}
+    stamp_ms = safe_float(item.get("closeTime") or item.get("time") or item.get("timestamp"))
+    age = max(0, int(time.time() - stamp_ms / 1000)) if stamp_ms else None
+    return {
+        "price": price,
+        "change_pct_24h": safe_float(item.get("priceChangePercent") or item.get("changePercent")),
+        "source": "BingX REST fallback",
+        "source_symbol": instrument,
+        "age_seconds": age,
+        "market_type": "Índice Forex perpétuo",
+    }
+
+
+def _resumo_focus_snapshot():
+    """Resolve the summary's cross-asset basket and share the existing AUD/JPY WS."""
+    from execution.cryptodash import BINGX_FX_INSTRUMENTS
+
+    hub = get_cryptodash_realtime_hub()
+    audjpy_instrument = BINGX_FX_INSTRUMENTS["AUDJPY"]
+    hub.configure_group("resumo_focus", {
+        "BingX": [{"asset": "AUDJPY", "instrument": audjpy_instrument, "market_type": "Perpétuo"}],
+    })
+    global_data = get_global_markets_data() or {}
+    categories = global_data.get("categories", global_data) if isinstance(global_data, dict) else {}
+    assets = [item for rows in categories.values() if isinstance(rows, list) for item in rows if isinstance(item, dict)]
+    latest = hub.latest_quotes()
+    now = time.time()
+    audjpy_tick = latest.get(("BingX", "AUDJPY", "Perpétuo")) or {}
+    try:
+        audjpy_age = max(0, int(now - float(audjpy_tick.get("received_at"))))
+        if audjpy_age > 20:
+            audjpy_tick = {}
+    except (TypeError, ValueError, OverflowError):
+        audjpy_tick = {}
+    audjpy_rest = {}
+    if not audjpy_tick:
+        try:
+            audjpy_rest = _fetch_resumo_audjpy_rest(audjpy_instrument) or {}
+        except Exception:
+            audjpy_rest = {}
+
+    resolved = {}
+    for spec in RESUMO_FOCUS_ASSETS:
+        quote = _resumo_match_quote(assets, spec["aliases"])
+        if spec["key"] == "AUDJPY" and audjpy_tick:
+            quote = dict(quote)
+            quote.update({
+                "price": audjpy_tick.get("price"),
+                "change_24h": audjpy_tick.get("change_pct_24h"),
+                "change_basis": "BingX WebSocket · variação móvel 24h",
+                "source": "BingX WebSocket",
+                "source_symbol": audjpy_instrument,
+                "source_timestamp": datetime.fromtimestamp(float(audjpy_tick.get("received_at")), timezone.utc).isoformat(),
+                "age_seconds": audjpy_age,
+                "is_realtime": True,
+                "market_type": "Perpétuo sintético Forex",
+            })
+        elif spec["key"] == "AUDJPY" and audjpy_rest:
+            quote = dict(quote)
+            quote.update({
+                "price": audjpy_rest.get("price"),
+                "change_24h": audjpy_rest.get("change_pct_24h"),
+                "change_basis": "BingX REST · variação móvel 24h",
+                "source": f"{audjpy_rest.get('exchange') or 'BingX'} REST fallback",
+                "source_symbol": audjpy_rest.get("instrument") or audjpy_instrument,
+                "age_seconds": audjpy_rest.get("age_seconds"),
+                "is_realtime": False,
+                "market_type": audjpy_rest.get("market_type") or "Índice Forex perpétuo",
+            })
+        resolved[spec["key"]] = quote
+    return resolved, global_data
+
+
+@st.fragment(run_every=10)
+def render_resumo_daily_analysis():
+    """Live-focused comparison, session history, and evidence-based context."""
+    import plotly.graph_objects as go
+
+    quotes, _ = _resumo_focus_snapshot()
+    now = datetime.now(ZoneInfo("America/Sao_Paulo"))
+    now_iso = now.isoformat()
+    rows = []
+    changes = {}
+    plot_values = {}
+    current_session = now.date().isoformat()
+    for spec in RESUMO_FOCUS_ASSETS:
+        key, label, kind = spec["key"], spec["label"], spec["kind"]
+        quote = quotes.get(key) or {}
+        try:
+            price = float(quote.get("price"))
+            if not math.isfinite(price) or price <= 0:
+                price = None
+        except (TypeError, ValueError, OverflowError):
+            price = None
+        try:
+            reference = float(quote.get("prev_close") or quote.get("previous_close"))
+            if not math.isfinite(reference) or reference <= 0:
+                reference = None
+        except (TypeError, ValueError, OverflowError):
+            reference = None
+        basis = "Fechamento anterior" if reference is not None else "Sem fechamento anterior no snapshot"
+        if key == "AUDJPY" and reference is None and price is not None and quote.get("change_24h") is not None:
+            try:
+                pct_24h = float(quote["change_24h"])
+                reference = price / (1 + pct_24h / 100) if 1 + pct_24h / 100 > 0 else None
+                basis = "Base móvel 24h · sem fechamento oficial"
+            except (TypeError, ValueError, ZeroDivisionError, OverflowError):
+                reference = None
+        delta = price - reference if price is not None and reference is not None else None
+        pct = (delta / reference * 100) if delta is not None and reference else None
+        if kind == "yield" and delta is not None:
+            movement = f"{delta * 100:+.1f} bps"
+            plot_change = pct
+        else:
+            movement = f"{pct:+.2f}%" if pct is not None else "—"
+            plot_change = pct
+        changes[key] = {"price": price, "reference": reference, "delta": delta, "pct": pct, "kind": kind, "basis": basis}
+        if plot_change is not None:
+            plot_values[key] = plot_change
+        _, freshness_state = quote_freshness_label(quote) if quote else ("Sem dado", "missing")
+        source = str(quote.get("source") or "Fonte indisponível")
+        age = quote.get("age_seconds")
+        try:
+            age_label = f"{int(float(age))}s" if age is not None else "idade n/d"
+        except (TypeError, ValueError, OverflowError):
+            age_label = "idade n/d"
+        if key == "AUDJPY" and price is not None and not quote.get("is_realtime"):
+            source = "Sem WebSocket no motor global"
+        if key == "6L" and "WebSocket" not in source:
+            source = f"{source} · fallback, sem WS mapeado"
+        rows.append({
+            "Ativo": label,
+            "Referência": f"{reference:,.4f}" if reference is not None else "—",
+            "Atual": f"{price:,.4f}" if price is not None else "—",
+            "Variação": movement,
+            "Base": basis,
+            "Fonte / idade": f"{source} · {age_label} · {freshness_state}",
+            "key": key,
+        })
+
+    history = st.session_state.get("resumo_focus_history", [])
+    if not history or (now.timestamp() - float(history[-1].get("ts", 0)) >= 25):
+        history.append({"ts": now.timestamp(), "label": now.strftime("%H:%M:%S"), "session": current_session, "values": plot_values})
+        history = [point for point in history if point.get("session") == current_session][-3000:]
+        st.session_state["resumo_focus_history"] = history
+
+    st.markdown("### Análise do dia")
+    st.caption(f"Comparação em {now.strftime('%d/%m/%Y %H:%M:%S BRT')} · fechamento anterior quando disponível · atualização do painel a cada 10s")
+    available_live = sum(bool((quotes.get(spec["key"]) or {}).get("is_realtime")) for spec in RESUMO_FOCUS_ASSETS)
+    st.caption(f"WebSocket fresco: {available_live}/{len(RESUMO_FOCUS_ASSETS)} ativos. Perpétuos sintéticos são proxies de preço, não cotações oficiais do ativo à vista.")
+
+    metric_specs = ("US02Y", "US10Y", "US30Y", "DXY", "SPX", "EURUSD", "AUDJPY", "EWZ", "USDBRL", "6L")
+    metric_cols = st.columns(5)
+    for index, key in enumerate(metric_specs):
+        spec = next(item for item in RESUMO_FOCUS_ASSETS if item["key"] == key)
+        item = changes[key]
+        quote = quotes.get(key) or {}
+        value = item["price"]
+        if value is None:
+            value_text = "—"
+        elif item["kind"] == "yield":
+            value_text = f"{value:.3f}%"
+        elif key == "6L":
+            value_text = f"{value:.4f}"
+        else:
+            value_text = f"{value:,.4f}" if value < 100 else f"{value:,.2f}"
+        if item["delta"] is None:
+            delta_text = "sem referência diária"
+        elif item["kind"] == "yield":
+            delta_text = f"{item['delta'] * 100:+.1f} bps"
+        else:
+            delta_text = f"{item['pct']:+.2f}%"
+        with metric_cols[index % len(metric_cols)]:
+            st.metric(spec["label"], value_text, delta_text)
+            st.caption(f"{quote.get('source') or 'Sem cotação'} · {quote.get('age_seconds', '—')}s")
+
+    table_rows = [{key: value for key, value in row.items() if key != "key"} for row in rows]
+    st.dataframe(pd.DataFrame(table_rows), hide_index=True, use_container_width=True)
+
+    graph_points = [point for point in history if point.get("session") == current_session]
+    fig = go.Figure()
+    colors = {"US02Y": "#F4C95D", "US10Y": "#F59E0B", "US30Y": "#38BDF8", "DXY": "#A78BFA", "SPX": "#20C997", "EURUSD": "#38BDF8", "AUDJPY": "#F97316", "EWZ": "#E879F9", "USDBRL": "#F43F5E", "6L": "#94A3B8"}
+    for spec in RESUMO_FOCUS_ASSETS:
+        points = [(point["label"], point["values"].get(spec["key"])) for point in graph_points if point.get("values", {}).get(spec["key"]) is not None]
+        if points:
+            fig.add_trace(go.Scatter(x=[point[0] for point in points], y=[point[1] for point in points], name=spec["label"], mode="lines", line={"color": colors.get(spec["key"], "#CBD5E1"), "width": 2}, connectgaps=False))
+    fig.add_hline(y=0, line_color="#64748B", line_dash="dot", line_width=1)
+    fig.update_layout(
+        template="plotly_dark", height=390, margin={"l": 12, "r": 20, "t": 28, "b": 10},
+        title="Variação desde o fechamento anterior · histórico desta sessão",
+        yaxis_title="Variação (%) · yields em variação relativa", xaxis_title="Horário BRT",
+        legend={"orientation": "h", "y": 1.12, "x": 0}, hovermode="x unified",
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="#0d1219",
+    )
+    fig.update_xaxes(showgrid=False)
+    fig.update_yaxes(gridcolor="#26313e", zeroline=False)
+    if fig.data:
+        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+    else:
+        st.info("O histórico intrassessão começa a se formar com as próximas leituras. A tabela de comparação já usa o fechamento anterior disponível.")
+    st.caption("O histórico do gráfico é mantido na sessão atual do navegador e reinicia ao recarregar. Em moedas 24/7, o conceito de fechamento depende da fonte; AUD/JPY usa variação móvel de 24h se não houver fechamento comparável.")
+
+    # Read the basket as a set of confirmations and divergences, not as a signal.
+    spx = changes["SPX"]["pct"]
+    dxy = changes["DXY"]["pct"]
+    usdb = changes["USDBRL"]["pct"]
+    sixl = changes["6L"]["pct"]
+    audjpy = changes["AUDJPY"]["pct"]
+    ewz = changes["EWZ"]["pct"]
+    yield_moves = [changes[key]["delta"] * 100 for key in ("US02Y", "US10Y", "US30Y") if changes[key]["delta"] is not None]
+    st.markdown("**Leitura cruzada**")
+    observations = []
+    if spx is not None:
+        observations.append(f"S&P 500 {('positivo' if spx > 0 else 'negativo' if spx < 0 else 'estável')} ({spx:+.2f}%)")
+    if yield_moves:
+        direction = "yields em alta" if sum(yield_moves) > 0 else "yields em queda" if sum(yield_moves) < 0 else "yields sem direção comum"
+        observations.append(f"Treasuries: {direction}; média simples {sum(yield_moves) / len(yield_moves):+.1f} bps entre os vértices disponíveis")
+    if dxy is not None:
+        observations.append(f"DXY {dxy:+.2f}% no período de referência")
+    if audjpy is not None:
+        observations.append(f"AUD/JPY {audjpy:+.2f}% ({changes['AUDJPY']['basis']})")
+    if observations:
+        st.write(" · ".join(observations))
+    if usdb is not None and sixl is not None:
+        coherent = (usdb > 0 and sixl < 0) or (usdb < 0 and sixl > 0)
+        st.write(f"**Dólar/real:** USD/BRL {usdb:+.2f}% e 6L {sixl:+.2f}% — {'movimentos em sentidos opostos, coerentes com as unidades de cotação' if coherent else 'movimentos não estão em sentidos opostos; possível divergência de horário, base ou instrumento'}. O 6L é cotado em USD por BRL e não substitui o spot USD/BRL.")
+    if ewz is not None and usdb is not None:
+        confirmation = (ewz > 0 and usdb < 0) or (ewz < 0 and usdb > 0)
+        st.write(f"**Brasil:** EWZ {ewz:+.2f}% e USD/BRL {usdb:+.2f}% — {'relação direcional cruzada alinhada' if confirmation else 'sinais não confirmam a mesma leitura de risco local'}; são instrumentos e sessões diferentes.")
+    st.caption("Leitura descritiva dos dados observados. Diferenças de horário, contratos sintéticos e bases de variação podem gerar divergências; correlação não comprova causalidade.")
+
+
 def pagina_resumo():
     """Fast market-entry page assembled from existing dashboard data engines."""
     from execution.macro_calendar_ai import interpret_event
@@ -10731,92 +11012,40 @@ def pagina_resumo():
         if date_value == today and (any(x in impact for x in ("high", "medium", "alto", "medio")) or currency in {"USD", "BRL"}):
             relevant.append(event)
 
-    st.markdown("### Análise do dia")
-    now_label = datetime.now(ZoneInfo("America/Sao_Paulo")).strftime("%d/%m/%Y %H:%M BRT")
+    render_resumo_daily_analysis()
     try:
         macro_hub = get_macro_news_hub_cached("macro_news_hub_v1") or {}
         from execution.news_macro_hub import translate_macro_news_items
 
-        macro_items = translate_macro_news_items((macro_hub.get("items") or [])[:12])
-        briefing_input = []
-        for item in macro_items:
-            localized = dict(item)
-            localized["title"] = item.get("title_pt") or item.get("title") or ""
-            localized["summary"] = item.get("summary_pt") or item.get("summary") or ""
-            briefing_input.append(localized)
-        briefing = get_macro_news_briefing_cached(
-            json.dumps(briefing_input, ensure_ascii=False, sort_keys=True)
-        ) if briefing_input else {"stories": []}
+        macro_items = translate_macro_news_items((macro_hub.get("items") or [])[:8])
+        if macro_items:
+            theme_counts = {}
+            for item in macro_items:
+                for theme in item.get("themes") or []:
+                    theme_counts[str(theme)] = theme_counts.get(str(theme), 0) + 1
+            themes = sorted(theme_counts.items(), key=lambda pair: (-pair[1], pair[0]))[:3]
+            st.markdown("**Manchetes que dão contexto**")
+            if themes:
+                st.caption("Temas recorrentes no mural: " + " · ".join(f"{theme} ({count})" for theme, count in themes))
+            story_cols = st.columns(min(3, len(macro_items)))
+            for index, item in enumerate(macro_items[:3]):
+                with story_cols[index]:
+                    st.markdown(f"**{item.get('title_pt') or item.get('title') or 'Manchete'}**")
+                    summary = item.get("summary_pt") or item.get("summary")
+                    if summary:
+                        st.caption(str(summary)[:420])
+                    st.caption(f"{item.get('source') or 'Fonte'} · {item.get('published_str') or item.get('published_at') or 'horário indisponível'}")
+                    link = safe_external_url(item.get("link"))
+                    if link:
+                        st.markdown(f"[Abrir matéria]({link})")
     except Exception as exc:
-        macro_hub, macro_items, briefing = {}, [], {"stories": []}
-        st.caption(f"Análise textual indisponível nesta atualização: {type(exc).__name__}")
-
-    theme_counts = {}
-    for item in macro_items:
-        for theme in item.get("themes") or []:
-            theme_counts[str(theme)] = theme_counts.get(str(theme), 0) + 1
-    leading_themes = sorted(theme_counts.items(), key=lambda pair: (-pair[1], pair[0]))[:4]
-    theme_line = " · ".join(f"{name} ({count})" for name, count in leading_themes) or "sem temas confirmados no mural"
-    stale_note = " · cache do mural" if macro_hub.get("stale") else ""
-    st.caption(
-        f"Leitura local gerada às {now_label} · {len(macro_items)} manchetes disponíveis nas últimas 24h"
-        f" · mural atualizado {macro_hub.get('updated_at') or 'sem horário'}{stale_note}"
-    )
-    if macro_items:
-        st.markdown(
-            f"Até agora, os assuntos mais recorrentes no mural são **{html.escape(theme_line)}**. "
-            f"O recorte reúne manchetes de {len(set(str(item.get('source') or '') for item in macro_items))} fontes."
-        )
-    else:
-        st.info("Ainda não há manchetes suficientes no mural para compor uma síntese do dia.")
-
-    market_watch = [
-        ("^GSPC", "S&P 500"), ("^IXIC", "Nasdaq 100"),
-        ("DX-Y.NYB", "DXY"), ("BTC-USD", "Bitcoin"), ("EWZ", "EWZ"),
-    ]
-    market_observations = []
-    for symbol, label in market_watch:
-        quote = by_symbol.get(symbol) or {}
-        change = quote.get("change")
-        if change is None:
-            change = quote.get("change_24h")
-        try:
-            if change is not None:
-                market_observations.append((label, float(change), quote.get("source") or "snapshot"))
-        except (TypeError, ValueError, OverflowError):
-            continue
-    if market_observations:
-        movers = sorted(market_observations, key=lambda row: abs(row[1]), reverse=True)
-        st.markdown("**Mercado observado agora**")
-        quote_columns = st.columns(min(5, len(movers)))
-        for col, (label, change, source) in zip(quote_columns, movers[:5]):
-            with col:
-                col.metric(label, f"{change:+.2f}%")
-                col.caption(source)
-        st.caption("Variações de preço mostram o estado do mercado, mas não provam que uma manchete específica causou o movimento.")
-
-    stories = (briefing.get("stories") or [])[:4]
-    if stories:
-        story_columns = st.columns(2, gap="medium")
-        item_by_id = {str(item.get("id")): item for item in macro_items if item.get("id")}
-        for index, story in enumerate(stories):
-            item = next((item_by_id.get(str(item_id)) for item_id in story.get("source_ids", []) if item_by_id.get(str(item_id))), {})
-            with story_columns[index % 2]:
-                st.markdown(f"**{story.get('headline') or 'Manchete'}**")
-                st.write(story.get("summary") or "A fonte não forneceu contexto textual suficiente.")
-                st.caption(f"{item.get('source') or 'Fonte não identificada'} · confiança {story.get('confidence', 'Baixa')} · resumo do trecho publicado")
-                if story.get("interpretation"):
-                    st.caption(f"Canal possível: {story['interpretation']}")
-                link = safe_external_url(item.get("link"))
-                if link:
-                    st.markdown(f"[Abrir matéria original]({link})")
+        st.caption(f"Contexto de notícias indisponível: {type(exc).__name__}")
     if relevant:
         agenda_labels = [
             str(event.get("event") or event.get("Evento") or event.get("name") or "Evento macro")
             for event in relevant[:3]
         ]
         st.caption(f"Agenda de hoje · {len(relevant)} eventos relevantes carregados: " + " · ".join(agenda_labels))
-    st.caption("Análise determinística, restrita às manchetes, aos preços e ao calendário disponíveis; não é recomendação nem atribuição causal.")
 
     btc = next((by_symbol[key] for key in ("BTC-USD", "BTC", "BTCUSDT") if key in by_symbol), {})
     st.markdown("#### Bitcoin")
