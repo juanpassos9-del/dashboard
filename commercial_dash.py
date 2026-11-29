@@ -11124,9 +11124,78 @@ def render_resumo_crypto_panel():
         st.caption("O regime e as métricas on-chain do BTC continuam sob demanda para evitar chamadas externas pesadas na abertura do Resumo.")
 
 
+def _render_resumo_calendar_panel(events, today, global_data):
+    from execution.macro_calendar_ai import interpret_event
+    from execution.summary_calendar import split_summary_calendar_events
+
+    today_events, week_events, week_start, week_end = split_summary_calendar_events(events, today)
+    source_names = sorted({str(event.get("source")) for event in (events or []) if isinstance(event, dict) and event.get("source")})
+    st.markdown("#### Calendário econômico")
+    st.caption(f"Agenda · {week_start.strftime('%d/%m')}–{week_end.strftime('%d/%m')} · {', '.join(source_names) or 'fonte não identificada'}")
+    st.markdown("**Hoje**")
+
+    def render_event(event, *, day_label=None, interpret=False):
+        impact = str(event.get("impact") or event.get("importance") or event.get("Impact") or "").strip().upper()
+        impact_label = "ALTO" if impact in {"HIGH", "ALTO"} else "MÉDIO"
+        impact_color = "#F05D68" if impact_label == "ALTO" else "#F4C95D"
+        event_date = str(event.get("date") or event.get("Date") or "")[:10]
+        time_label = str(event.get("time") or event.get("Hora") or "Horário n/d")
+        currency = str(event.get("currency") or event.get("País") or event.get("Pais") or "—")
+        label = str(event.get("event") or event.get("Evento") or event.get("name") or "Evento macro")
+        forecast = str(event.get("forecast") or event.get("projection") or event.get("Projeção") or event.get("Projecao") or "—")
+        previous = str(event.get("previous") or event.get("Anterior") or "—")
+        actual = str(event.get("actual") or event.get("Atual") or "—")
+        details = f"Consenso {forecast} · Anterior {previous}"
+        if actual not in {"—", "---", "", "None"}:
+            details = f"Atual {actual} · {details}"
+        date_prefix = f"{event_date[8:10]}/{event_date[5:7]} · " if day_label and len(event_date) >= 10 else ""
+        interpretation = ""
+        if interpret:
+            try:
+                reading = interpret_event(event, global_data=global_data)
+                interpretation = str(reading.get("operational_summary") or "")
+            except Exception:
+                interpretation = ""
+        card = (
+            "<div class='resumo-calendar-event'>"
+            f"<div class='resumo-calendar-meta'>{html.escape(date_prefix + time_label)} · {html.escape(currency)}"
+            f"<span style='color:{impact_color};float:right;font-weight:850'>{impact_label}</span></div>"
+            f"<div class='resumo-calendar-name'>{html.escape(label)}</div>"
+            f"<div class='resumo-calendar-detail'>{html.escape(details)}</div>"
+            f"{f'<div class=\"resumo-calendar-detail\">{html.escape(interpretation)}</div>' if interpretation else ''}"
+            "</div>"
+        )
+        st.markdown(card, unsafe_allow_html=True)
+
+    st.markdown("""
+    <style>
+      .resumo-calendar-event{padding:8px 0;border-bottom:1px solid #273241}
+      .resumo-calendar-meta{font-size:.62rem;color:#8fa0b3;font-weight:750}
+      .resumo-calendar-name{font-size:.75rem;color:#f1f5f9;font-weight:800;margin-top:3px;line-height:1.25}
+      .resumo-calendar-detail{font-size:.61rem;color:#9aa9b9;margin-top:3px;line-height:1.3}
+    </style>
+    """, unsafe_allow_html=True)
+    if today_events:
+        for event in today_events[:4]:
+            render_event(event, interpret=True)
+        if len(today_events) > 4:
+            st.caption(f"+ {len(today_events) - 4} eventos de impacto alto/médio hoje")
+    else:
+        st.caption("Sem eventos de impacto alto ou médio listados para hoje.")
+
+    st.markdown("**Próximos eventos da semana**")
+    if week_events:
+        for event in week_events[:6]:
+            render_event(event, day_label=True)
+        if len(week_events) > 6:
+            st.caption(f"+ {len(week_events) - 6} eventos relevantes nesta semana")
+    else:
+        st.caption("Nenhum evento de impacto alto ou médio listado para os próximos dias da semana.")
+
+
 def pagina_resumo():
     """Fast market-entry page assembled from existing dashboard data engines."""
-    from execution.macro_calendar_ai import interpret_event
+    from execution.summary_calendar import split_summary_calendar_events
 
     st.title("Resumo")
     st.caption("Visão consolidada do mercado · fontes, horário e natureza dos dados identificados")
@@ -11134,6 +11203,7 @@ def pagina_resumo():
         fetch_app_state_cached.clear()
         get_macro_news_hub_cached.clear()
         load_bloomberg_news_feed.clear()
+        fetch_investing_calendar_live.clear()
         _fetch_resumo_b3_quotes.clear()
         st.rerun()
 
@@ -11146,36 +11216,30 @@ def pagina_resumo():
             if key:
                 by_symbol[str(key).upper()] = row
 
-    st.markdown("### Notícias do mercado")
-    mural_col, feed_col = st.columns([1.15, 0.85], gap="medium")
+    today = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+    events = get_calendar_data() or []
+    if isinstance(events, dict):
+        events = events.get("events") or events.get("value") or []
+    _, calendar_week, _, _ = split_summary_calendar_events(events, today)
+    if not calendar_week:
+        live_events = fetch_investing_calendar_live() or []
+        if live_events:
+            events = live_events
+
+    st.markdown("### Notícias e agenda de mercado")
+    mural_col, feed_col, calendar_col = st.columns([1.2, 0.95, 0.9], gap="medium")
     with mural_col:
         try:
-            render_macro_news_hub(show_briefing=False, max_items=12, height=820)
+            render_macro_news_hub(show_briefing=False, max_items=10, height=760)
         except Exception as exc:
             st.warning(f"Mural macro indisponível: {type(exc).__name__}")
     with feed_col:
         render_terminal_global_news_styles()
         render_bloomberg_news_feed_fragment(compact=True)
-
-    today = datetime.now(ZoneInfo("America/Sao_Paulo")).date().isoformat()
-    events = get_calendar_data() or []
-    relevant = []
-    for event in events if isinstance(events, list) else []:
-        if not isinstance(event, dict):
-            continue
-        date_value = str(event.get("date") or event.get("Date") or "")[:10]
-        impact = str(event.get("importance") or event.get("impact") or event.get("Impact") or "").lower()
-        currency = str(event.get("currency") or event.get("País") or event.get("Pais") or "").upper()
-        if date_value == today and (any(x in impact for x in ("high", "medium", "alto", "medio")) or currency in {"USD", "BRL"}):
-            relevant.append(event)
+    with calendar_col:
+        _render_resumo_calendar_panel(events, today, global_data)
 
     render_resumo_daily_analysis()
-    if relevant:
-        agenda_labels = [
-            str(event.get("event") or event.get("Evento") or event.get("name") or "Evento macro")
-            for event in relevant[:3]
-        ]
-        st.caption(f"Agenda de hoje · {len(relevant)} eventos relevantes carregados: " + " · ".join(agenda_labels))
 
     render_resumo_crypto_panel()
 
@@ -11186,25 +11250,6 @@ def pagina_resumo():
         st.warning(f"Cesta B3 indisponível nesta atualização: {type(exc).__name__}")
 
     render_resumo_quote_boards(br_rows)
-
-    st.markdown("#### Calendário econômico")
-    if relevant:
-        for event in relevant[:5]:
-            try:
-                reading = interpret_event(event, global_data=global_data)
-            except Exception:
-                reading = {}
-            label = event.get("event") or event.get("Evento") or event.get("name") or "Evento macro"
-            time_label = event.get("time") or event.get("Hora") or ""
-            country = event.get("currency") or event.get("País") or event.get("Pais") or ""
-            st.markdown(f"**{time_label} · {country} · {label}**")
-            actual = event.get("actual") or event.get("Atual") or "—"
-            forecast = event.get("forecast") or event.get("projection") or event.get("Projeção") or event.get("Projecao") or "—"
-            previous = event.get("previous") or event.get("Anterior") or "—"
-            summary = reading.get("operational_summary") or "Aguardando divulgação; atual/projeção/anterior são referências do calendário."
-            st.caption(f"Atual {actual} · Projeção {forecast} · Anterior {previous} · {summary}")
-    else:
-        st.caption("Sem eventos relevantes de hoje no calendário disponível.")
 
     st.markdown("#### Intraday performance")
     render_terminal_global_asset_performance_chart()
