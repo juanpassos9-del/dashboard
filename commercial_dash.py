@@ -11307,6 +11307,145 @@ def _render_resumo_executive_summary(global_data, all_quotes, events, now):
         f"WebSocket recente em {len(live_quotes)}/{len(moves)} fatores · agenda {calendar_fresh_label}. "
         "Variações comparadas ao fechamento anterior quando disponível; horários de sessão podem diferir."
     )
+    _render_resumo_market_sessions(now)
+
+
+def _render_resumo_market_sessions(now):
+    from execution.global_intraday_performance import INSTRUMENTS, apply_latest_websocket_ticks
+    from execution.market_sessions import calculate_session_performance, describe_session_performance, market_session_state
+
+    state = market_session_state(now)
+    active_text = " · ".join(
+        f"{item['region']} ({', '.join(item['markets'])})" for item in state["active"]
+    ) or "Nenhuma sessão tradicional aberta"
+    next_session = state.get("next")
+    if next_session:
+        next_open = next_session["opens_at"]
+        next_text = f"{next_session['region']} · {next_session['market']}"
+        next_detail = f"Abre às {next_open:%H:%M} BRT · {next_open:%d/%m}"
+    else:
+        next_text, next_detail = "Sem próxima abertura identificada", ""
+
+    st.markdown("#### Sessões globais · leitura do fluxo")
+    status_cols = st.columns(2, gap="medium")
+    status_cols[0].metric("Sessão agora", active_text)
+    status_cols[1].metric("Próxima sessão", next_text, next_detail)
+
+    try:
+        payload = get_terminal_global_asset_performance_data() or {}
+        candles = payload.get("candles")
+        if candles is None or candles.empty:
+            st.info("Histórico intradiário indisponível; a leitura por sessão aparecerá quando houver candles das fontes.")
+            return
+        tick_ages = {}
+        try:
+            hub = get_cryptodash_realtime_hub()
+            candles, tick_ages = apply_latest_websocket_ticks(candles, hub.latest_quotes())
+        except Exception:
+            pass
+        sessions = calculate_session_performance(candles, now)
+    except Exception as exc:
+        st.info(f"Leitura de sessões indisponível nesta atualização ({type(exc).__name__}).")
+        return
+
+    session_map = {item["region"]: item for item in sessions}
+    story_cards = []
+    for region in ("ÁSIA", "EUROPA", "NOVA YORK", "BRASIL"):
+        session = session_map.get(region, {})
+        status = str(session.get("status") or "sem janela")
+        date_label = session.get("date")
+        suffix = f" · {date_label:%d/%m}" if date_label else ""
+        detail = describe_session_performance(session)
+        if session.get("start") and session.get("end"):
+            detail += f" Janela {session['start']:%d/%m %H:%M}–{session['end']:%d/%m %H:%M} BRT."
+        story_cards.append(
+            f"<article class='resumo-session-story {html.escape(region.lower().replace(' ', '-'))}'>"
+            f"<div class='resumo-session-title'>{html.escape(region)}<span>{html.escape(status.upper())}{html.escape(suffix)}</span></div>"
+            f"<div class='resumo-session-copy'>{html.escape(detail)}</div></article>"
+        )
+
+    columns = list(candles.columns)
+    spec_map = {item["label"]: item for item in INSTRUMENTS}
+    sessions_for_grid = [session_map.get(region, {}) for region in ("ÁSIA", "EUROPA", "NOVA YORK", "BRASIL")]
+    header = "<div class='resumo-session-grid resumo-session-header'><div>ATIVO</div>"
+    for session in sessions_for_grid:
+        region = str(session.get("region") or "Sessão")
+        date_label = f"{session['date']:%d/%m}" if session.get("date") else "—"
+        partial = any(
+            value.get("partial")
+            for value in (session.get("assets") or {}).values()
+            if isinstance(value, dict)
+        )
+        status_label = str(session.get("status") or "sem dados").upper()
+        if partial:
+            status_label += " · PARCIAL"
+        header += (
+            f"<div><b>{html.escape(region)}</b><small>{html.escape(date_label)} · {html.escape(status_label)}</small></div>"
+        )
+    header += "</div>"
+
+    rows = []
+    for label in columns:
+        spec = spec_map.get(str(label), {})
+        provider = str(spec.get("provider") or "")
+        row = (
+            "<div class='resumo-session-grid resumo-session-row'>"
+            f"<div class='resumo-session-asset'><b>{html.escape(str(label))}</b><small>{html.escape(provider)}</small></div>"
+        )
+        for session in sessions_for_grid:
+            result = (session.get("assets") or {}).get(str(label), {})
+            change = result.get("change") if isinstance(result, dict) else None
+            if change is None:
+                cell = "<span class='resumo-session-empty'>—</span>"
+            else:
+                value = float(change)
+                tone = "positive" if value > 0 else "negative" if value < 0 else "flat"
+                unit = str(result.get("unit") or "%")
+                cell = f"<b class='resumo-session-change {tone}'>{value:+.1f} {html.escape(unit)}</b>"
+                if result.get("partial"):
+                    cell += "<small class='resumo-session-partial'>trecho disponível</small>"
+            row += f"<div class='resumo-session-cell'>{cell}</div>"
+        rows.append(row + "</div>")
+
+    st.markdown("""
+    <style>
+      .resumo-session-status{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:4px 0 10px}
+      .resumo-session-stories{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:8px 0 13px}
+      .resumo-session-story{min-width:0;border-left:2px solid #3b82a0;background:#101720;padding:9px 10px}
+      .resumo-session-story.nova-york{border-color:#48b6d2}.resumo-session-story.europa{border-color:#f0b94a}
+      .resumo-session-story.brasil{border-color:#28b88a}.resumo-session-story.ásia{border-color:#b28dff}
+      .resumo-session-title{display:flex;justify-content:space-between;gap:5px;color:#e7edf4;font-size:.65rem;font-weight:850}
+      .resumo-session-title span{color:#8fa0b3;font-size:.52rem;white-space:nowrap}
+      .resumo-session-copy{color:#aab6c4;font-size:.61rem;line-height:1.4;margin-top:6px}
+      .resumo-session-grid{display:grid;grid-template-columns:minmax(105px,1.25fr) repeat(4,minmax(95px,1fr));min-width:505px}
+      .resumo-session-header>div{padding:7px 8px;background:#131c27;border-bottom:1px solid #344253;color:#dbe5ef;font-size:.61rem}
+      .resumo-session-header small,.resumo-session-asset small{display:block;color:#8190a2;font-size:.52rem;margin-top:3px}
+      .resumo-session-row>div{padding:7px 8px;border-bottom:1px solid #202b38;min-width:0}
+      .resumo-session-asset b{color:#e7edf4;font-size:.64rem}.resumo-session-cell{text-align:center}
+      .resumo-session-change{font-size:.63rem;font-variant-numeric:tabular-nums}
+      .resumo-session-change.positive{color:#29c58b}.resumo-session-change.negative{color:#f06470}.resumo-session-change.flat{color:#9aa9b9}
+      .resumo-session-empty{color:#596778;font-size:.66rem}
+      .resumo-session-partial{display:block;color:#f0bd58;font-size:.49rem;margin-top:2px}
+      .resumo-session-matrix{overflow-x:auto}
+      @media(max-width:850px){.resumo-session-stories{grid-template-columns:repeat(2,minmax(0,1fr))}}
+      @media(max-width:520px){.resumo-session-stories{grid-template-columns:1fr}.resumo-session-status{grid-template-columns:1fr}}
+    </style>
+    """, unsafe_allow_html=True)
+    st.markdown(f"<div class='resumo-session-stories'>{''.join(story_cards)}</div>", unsafe_allow_html=True)
+    st.markdown(f"<div class='resumo-session-matrix'>{header}{''.join(rows)}</div>", unsafe_allow_html=True)
+    available_sources = sorted({
+        str((payload.get("sources") or {}).get(label, {}).get("provider"))
+        for label in columns
+        if (payload.get("sources") or {}).get(label, {}).get("provider")
+    })
+    tick_label = f" · {len(tick_ages)} ativos com tick WebSocket fresco" if tick_ages else ""
+    st.caption(
+        f"Retorno medido entre o primeiro e o último candle de 5 min observado em cada janela · "
+        f"fontes {', '.join(available_sources) or 'n/d'}{tick_label}. "
+        "Treasuries em pontos-base; demais ativos em variação percentual. Traço amarelo indica cobertura parcial da sessão. "
+        "A grade inclui somente ativos com candles intradiários neste feed; outras cotações do Resumo não são estimadas por sessão. "
+        "Contratos perpétuos são referências sintéticas; sessões e feriados seguem horários indicativos."
+    )
 
 
 def _render_resumo_calendar_panel(events, today, global_data):
