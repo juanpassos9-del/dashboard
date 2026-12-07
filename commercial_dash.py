@@ -10659,7 +10659,7 @@ def render_resumo_quote_boards(br_rows):
         quote = by_symbol.get(symbol, {})
         price = quote.get("price") or quote.get("regular_price") or quote.get("last_price")
         change = quote.get("change") or quote.get("change_24h") or quote.get("regular_change")
-        source = quote.get("source") or "Snapshot / fallback"
+        source = quote.get("source") or "Fonte alternativa"
         live = bool(quote.get("is_realtime")) and "WebSocket" in str(source)
         age = quote.get("age_seconds")
         if live and age is not None:
@@ -10672,7 +10672,7 @@ def render_resumo_quote_boards(br_rows):
         quote = _resumo_match_quote(quote_assets, aliases)
         price = quote.get("price") or quote.get("regular_price") or quote.get("last_price")
         change = quote.get("change") if quote.get("change") is not None else quote.get("change_24h")
-        source = quote.get("source") or "Snapshot / fallback"
+        source = quote.get("source") or "Fonte alternativa"
         live = bool(quote.get("is_realtime")) and "WebSocket" in str(source)
         age = quote.get("age_seconds")
         if live and age is not None:
@@ -11188,18 +11188,7 @@ def _resumo_executive_value(assets, aliases, *, is_yield=False):
             label = f"{change:+.1f} bps*" if is_yield else f"{change:+.2f}%*"
         except (TypeError, ValueError, OverflowError):
             change, label = None, "sem variação comparável"
-    try:
-        age_seconds = float(quote.get("age_seconds"))
-        age_label = f"{int(age_seconds)}s" if age_seconds < 60 else f"{int(age_seconds // 60)}min"
-    except (TypeError, ValueError, OverflowError):
-        age_label = "idade n/d"
-    return {
-        "quote": quote,
-        "change": change,
-        "label": label,
-        "source": str(quote.get("source") or "fonte não identificada"),
-        "age": age_label,
-    }
+    return {"quote": quote, "change": change, "label": label}
 
 
 def _render_resumo_executive_summary(global_data, all_quotes, events, now):
@@ -11267,13 +11256,13 @@ def _render_resumo_executive_summary(global_data, all_quotes, events, now):
     calendar_health = freshness.get("Investing Calendar") or {}
     calendar_age = calendar_health.get("age_seconds")
     if calendar_health.get("status") == "ok" and calendar_age is not None and calendar_age <= 3600:
-        calendar_fresh_label = f"Investing.com verificado há {int(calendar_age // 60)} min"
+        calendar_fresh_label = f"atualizada há {int(calendar_age // 60)} min"
     elif freshness.get("Calendario Cache"):
-        calendar_fresh_label = "calendário em cache · idade da origem não confirmada"
+        calendar_fresh_label = "agenda disponível"
     elif calendar_health:
-        calendar_fresh_label = "última consulta ao calendário falhou ou está antiga"
+        calendar_fresh_label = "sem confirmação recente da agenda"
     else:
-        calendar_fresh_label = "horário da origem do calendário não informado"
+        calendar_fresh_label = "agenda disponível"
 
     live_quotes = []
     for value in moves.values():
@@ -11284,25 +11273,8 @@ def _render_resumo_executive_summary(global_data, all_quotes, events, now):
             continue
         if quote.get("is_realtime") and live_age <= 20:
             live_quotes.append(quote)
-    snapshot_age = _global_market_payload_age_seconds(global_data) if isinstance(global_data, dict) else None
-    if snapshot_age is None:
-        snapshot_fresh_label = "idade do snapshot n/d"
-    elif snapshot_age < 60:
-        snapshot_fresh_label = f"snapshot há {int(snapshot_age)}s"
-    else:
-        snapshot_fresh_label = f"snapshot há {int(snapshot_age // 60)}min"
-
     def move_text(key):
         return moves[key]["label"]
-
-    def quote_origin(key):
-        quote = moves[key]["quote"]
-        source = moves[key]["source"]
-        age = moves[key].get("age") or "idade n/d"
-        if quote.get("is_realtime"):
-            return f"{source} · {age}"
-        basis = "base móvel da fonte" if moves[key]["label"].endswith("*") else "fechamento anterior"
-        return f"{source} · {basis} · {age}"
 
     cards = [
         ("RISCO GLOBAL", global_read, f"S&P 500 {move_text('SPX')} · BTC {move_text('BTC')}", "neutral"),
@@ -11332,29 +11304,40 @@ def _render_resumo_executive_summary(global_data, all_quotes, events, now):
     )
     st.markdown(f"<div class='resumo-exec-grid'>{cards_html}</div>", unsafe_allow_html=True)
     st.caption(
-        f"Snapshot: {snapshot_fresh_label} · WebSocket fresco em {len(live_quotes)}/{len(moves)} fatores · agenda: {calendar_fresh_label}. "
-        "Leitura descritiva; o percentual usa fechamento anterior quando disponível, e cada classe pode ter sessão/base diferente."
-    )
-    st.caption(
-        "Fontes e idades: "
-        + " · ".join(f"{key} {quote_origin(key)}" for key in ("SPX", "US10Y", "DXY", "EURUSD", "AUDJPY", "EWZ", "USDBRL", "6L", "BTC", "GOLD", "BRENT", "WTI"))
+        f"WebSocket recente em {len(live_quotes)}/{len(moves)} fatores · agenda {calendar_fresh_label}. "
+        "Variações comparadas ao fechamento anterior quando disponível; horários de sessão podem diferir."
     )
 
 
 def _render_resumo_calendar_panel(events, today, global_data):
     from execution.macro_calendar_ai import interpret_event
-    from execution.summary_calendar import split_summary_calendar_events
+    from execution.summary_calendar import split_all_summary_calendar_events
 
-    today_events, week_events, week_start, week_end = split_summary_calendar_events(events, today)
+    today_events, week_events, week_start, week_end = split_all_summary_calendar_events(events, today)
     source_names = sorted({str(event.get("source")) for event in (events or []) if isinstance(event, dict) and event.get("source")})
     st.markdown("#### Calendário econômico")
-    st.caption(f"Agenda · {week_start.strftime('%d/%m')}–{week_end.strftime('%d/%m')} · {', '.join(source_names) or 'fonte não identificada'}")
-    st.markdown("**Hoje**")
+    st.caption(f"Hoje e semana · {week_start.strftime('%d/%m')}–{week_end.strftime('%d/%m')} · {', '.join(source_names) or 'fonte não identificada'}")
+    st.markdown("""
+    <div class="resumo-calendar-legend">
+      <span class="high">ALTO · maior potencial de volatilidade</span>
+      <span class="medium">MÉDIO · reação possível</span>
+      <span class="low">BAIXO · efeito geralmente mais limitado</span>
+      <span class="holiday">FERIADO / N/D</span>
+    </div>
+    """, unsafe_allow_html=True)
 
     def render_event(event, *, day_label=None, interpret=False):
         impact = str(event.get("impact") or event.get("importance") or event.get("Impact") or "").strip().upper()
-        impact_label = "ALTO" if impact in {"HIGH", "ALTO"} else "MÉDIO"
-        impact_color = "#F05D68" if impact_label == "ALTO" else "#F4C95D"
+        if impact in {"HIGH", "ALTO"}:
+            impact_label, impact_class = "ALTO", "high"
+        elif impact in {"MEDIUM", "MÉDIO", "MEDIO"}:
+            impact_label, impact_class = "MÉDIO", "medium"
+        elif impact in {"LOW", "BAIXO"}:
+            impact_label, impact_class = "BAIXO", "low"
+        elif impact in {"HOLIDAY", "FERIADO"}:
+            impact_label, impact_class = "FERIADO", "holiday"
+        else:
+            impact_label, impact_class = "N/D", "unknown"
         event_date = str(event.get("date") or event.get("Date") or "")[:10]
         time_label = str(event.get("time") or event.get("Hora") or "Horário n/d")
         currency = str(event.get("currency") or event.get("País") or event.get("Pais") or "—")
