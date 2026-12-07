@@ -15359,7 +15359,7 @@ def pagina_correlacao():
     st.info("💡 Dica: Nos gráficos abaixo, você pode clicar em cada ativo na legenda (canto superior esquerdo) para ajustar a cor e a espessura da linha para melhor visibilidade.")
 
     # Widget 1: Correlação Macro Tradicional
-    st.markdown("#### 📊 Correlação Macro (USA500, Ouro, Petróleo, VIX, US02Y, US10Y, US30Y)")
+    st.markdown("#### 📊 Correlação Macro (USA500, Ouro, Petróleo, VIX BlackBull, US02Y, US10Y, US30Y)")
     tv_html = f"""
     <div class="tradingview-widget-container" style="height: {c_height}px; width: 100%;">
       <div id="tradingview_unified_v2" style="height: 100%; width: 100%;"></div>
@@ -15392,7 +15392,7 @@ def pagina_correlacao():
         "studies": [
           {{ "id": "Overlay@tv-basicstudies", "inputs": {{ "symbol": "TVC:GOLD" }}, "plots": {{ "Plot": {{ "color": "#FFFF00" }} }} }},
           {{ "id": "Overlay@tv-basicstudies", "inputs": {{ "symbol": "TVC:UKOIL" }}, "plots": {{ "Plot": {{ "color": "#006400" }} }} }},
-          {{ "id": "Overlay@tv-basicstudies", "inputs": {{ "symbol": "TVC:VIX" }}, "plots": {{ "Plot": {{ "color": "#EF4444" }} }} }},
+          {{ "id": "Overlay@tv-basicstudies", "inputs": {{ "symbol": "BLACKBULL:VIX" }}, "plots": {{ "Plot": {{ "color": "#EF4444" }} }} }},
           {{ "id": "Overlay@tv-basicstudies", "inputs": {{ "symbol": "OTCB:US02Y" }}, "plots": {{ "Plot": {{ "color": "#FACC15" }} }} }},
           {{ "id": "Overlay@tv-basicstudies", "inputs": {{ "symbol": "OTCB:US10Y" }}, "plots": {{ "Plot": {{ "color": "#FF9800" }} }} }},
           {{ "id": "Overlay@tv-basicstudies", "inputs": {{ "symbol": "OTCB:US30Y" }}, "plots": {{ "Plot": {{ "color": "#00BFFF" }} }} }}
