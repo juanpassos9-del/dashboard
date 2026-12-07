@@ -11311,9 +11311,43 @@ def _render_resumo_executive_summary(global_data, all_quotes, events, now):
 
 def _render_resumo_calendar_panel(events, today, global_data):
     from execution.macro_calendar_ai import interpret_event
-    from execution.summary_calendar import split_all_summary_calendar_events
+    from execution.summary_calendar import split_summary_calendar_events
 
-    today_events, week_events, week_start, week_end = split_all_summary_calendar_events(events, today)
+    _, _, week_start, week_end = split_summary_calendar_events(events, today)
+
+    def event_date(event):
+        raw = str(event.get("date") or event.get("Date") or event.get("datetime") or "")[:10]
+        try:
+            return datetime.strptime(raw, "%Y-%m-%d").date()
+        except ValueError:
+            return None
+
+    def impact_rank(event):
+        impact = str(event.get("impact") or event.get("importance") or event.get("Impact") or "").strip().casefold()
+        if impact in {"high", "alto"}:
+            return 0
+        if impact in {"medium", "médio", "medio"}:
+            return 1
+        if impact in {"low", "baixo"}:
+            return 2
+        if impact in {"holiday", "feriado"}:
+            return 3
+        return 4
+
+    valid_events = [event for event in (events or []) if isinstance(event, dict) and event_date(event)]
+
+    def event_sort_key(event):
+        return (
+            impact_rank(event),
+            str(event.get("time") or event.get("Hora") or "99:99"),
+            str(event.get("event") or event.get("Evento") or event.get("name") or ""),
+        )
+
+    today_events = sorted((event for event in valid_events if event_date(event) == today), key=event_sort_key)
+    week_events = sorted(
+        (event for event in valid_events if week_start <= event_date(event) <= week_end),
+        key=lambda event: (event_date(event), *event_sort_key(event)),
+    )
     source_names = sorted({str(event.get("source")) for event in (events or []) if isinstance(event, dict) and event.get("source")})
     st.markdown("#### Calendário econômico")
     st.caption(f"Hoje e semana · {week_start.strftime('%d/%m')}–{week_end.strftime('%d/%m')} · {', '.join(source_names) or 'fonte não identificada'}")
