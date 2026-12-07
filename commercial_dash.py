@@ -11717,6 +11717,8 @@ def pagina_resumo():
         datetime.now(ZoneInfo("America/Sao_Paulo")),
     )
 
+    render_resumo_daily_analysis()
+
     st.markdown("### Notícias")
     mural_col, feed_col = st.columns([1, 1], gap="medium")
     with mural_col:
@@ -11728,8 +11730,6 @@ def pagina_resumo():
         render_terminal_global_news_styles()
         render_bloomberg_news_feed_fragment(compact=True)
     _render_resumo_calendar_panel(events, today, global_data)
-
-    render_resumo_daily_analysis()
 
     render_resumo_crypto_panel()
 
