@@ -11710,14 +11710,14 @@ def pagina_resumo():
         if live_events:
             events = live_events
 
+    render_resumo_daily_analysis()
+
     _render_resumo_executive_summary(
         global_data,
         all_quotes,
         events,
         datetime.now(ZoneInfo("America/Sao_Paulo")),
     )
-
-    render_resumo_daily_analysis()
 
     st.markdown("### Notícias")
     mural_col, feed_col = st.columns([1, 1], gap="medium")
