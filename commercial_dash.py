@@ -10881,8 +10881,6 @@ def render_resumo_daily_analysis():
             source = f"{source} · fallback, sem WS mapeado"
         changes[key].update({"source": source, "age_label": age_label, "freshness": freshness_state, "label": label})
 
-    st.markdown("### Análise do dia")
-    st.caption(f"Leitura de mercado · {now.strftime('%d/%m/%Y %H:%M:%S BRT')} · referências do fechamento anterior quando disponíveis")
     available_live = sum(bool((quotes.get(spec["key"]) or {}).get("is_realtime")) for spec in RESUMO_FOCUS_ASSETS)
     spx = changes["SPX"]["pct"]
     dxy = changes["DXY"]["pct"]
@@ -10928,9 +10926,120 @@ def render_resumo_daily_analysis():
             return "ATENÇÃO"
         return "MOVIMENTO CONTIDO" if values else "DADOS INSUFICIENTES"
 
-    read_col, news_col = st.columns([1.25, 0.85], gap="large")
-    with read_col:
-        st.markdown("#### Leitura cruzada")
+    def move_compact(key):
+        item = changes[key]
+        if item["price"] is None or item["reference"] is None or item["delta"] is None:
+            return f"{item['label']} n/d"
+        if item["kind"] == "yield":
+            return f"{item['label']} {item['delta'] * 100:+.1f} bps"
+        return f"{item['label']} {item['pct']:+.2f}%"
+
+    day_col, cross_col = st.columns([0.95, 1.15], gap="medium")
+    with day_col:
+        st.markdown("### Análise do dia")
+        st.caption(f"{now.strftime('%d/%m %H:%M BRT')} · comparação com fechamento anterior quando disponível")
+
+        if yield_moves and all(value > 0 for value in yield_moves):
+            rates_summary = "Yields em alta nos vértices disponíveis"
+        elif yield_moves and all(value < 0 for value in yield_moves):
+            rates_summary = "Yields em queda nos vértices disponíveis"
+        elif yield_moves:
+            rates_summary = "Curva com movimentos divergentes"
+        else:
+            rates_summary = "Variação de juros indisponível"
+        if spx is not None and dxy is not None:
+            risk_summary = "Ações firmes e dólar cedendo" if spx > 0 and dxy < 0 else "Ações pressionadas e dólar firme" if spx < 0 and dxy > 0 else "Ações e dólar sem confirmação entre si"
+        else:
+            risk_summary = "Relação entre ações e dólar incompleta"
+        if ewz is not None and usdb is not None:
+            brazil_summary = "EWZ e USD/BRL alinhados" if (ewz > 0 > usdb or ewz < 0 < usdb) else "EWZ e USD/BRL divergem"
+        else:
+            brazil_summary = "Leitura de Brasil incompleta"
+
+        brief_rows = [
+            ("RISCO GLOBAL", risk_summary, f"{move_compact('SPX')} · {move_compact('DXY')}", stress_level(("SPX", "DXY"), 0.5, 1.0)),
+            ("JUROS EUA", rates_summary, " · ".join(move_compact(key) for key in ("US02Y", "US10Y", "US30Y")), stress_level(("US02Y", "US10Y", "US30Y"), 3, 8, yields=True)),
+            ("DÓLAR & FX", "Câmbio confirma ou diverge do movimento do dólar", " · ".join(move_compact(key) for key in ("EURUSD", "AUDJPY")), stress_level(("DXY", "EURUSD", "AUDJPY"), 0.35, 0.9)),
+            ("BRASIL", brazil_summary, " · ".join(move_compact(key) for key in ("EWZ", "USDBRL", "6L")), stress_level(("EWZ", "USDBRL", "6L"), 0.5, 1.25)),
+            ("COMMODITIES", "Ouro e petróleo: movimento do recorte", " · ".join(move_compact(key) for key in ("GOLD", "BRENT", "WTI")), stress_level(("GOLD", "BRENT", "WTI"), 0.7, 1.5)),
+        ]
+
+        def brief_status_class(status):
+            if status == "PRESSÃO ELEVADA":
+                return "high"
+            if status == "ATENÇÃO":
+                return "attention"
+            if status == "MOVIMENTO CONTIDO":
+                return "quiet"
+            return "unknown"
+
+        brief_html = "".join(
+            "<article class='resumo-day-brief'>"
+            f"<div><b>{html.escape(title)}</b><span class='{brief_status_class(status)}'>{html.escape(status)}</span></div>"
+            f"<strong>{html.escape(summary)}</strong><small>{html.escape(detail)}</small></article>"
+            for title, summary, detail, status in brief_rows
+        )
+        st.markdown("""
+        <style>
+          .resumo-day-brief{padding:7px 0;border-bottom:1px solid #26313e}
+          .resumo-day-brief>div{display:flex;justify-content:space-between;gap:7px;align-items:center}
+          .resumo-day-brief b{font-size:.57rem;color:#8fa0b3}
+          .resumo-day-brief span{font-size:.49rem;font-weight:850;white-space:nowrap}
+          .resumo-day-brief span.high{color:#f06470}.resumo-day-brief span.attention{color:#f0bd58}.resumo-day-brief span.quiet{color:#48c9a0}
+          .resumo-day-brief span.unknown{color:#94a3b8}
+          .resumo-day-brief strong{display:block;color:#e8eef5;font-size:.69rem;line-height:1.3;margin-top:3px}
+          .resumo-day-brief small{display:block;color:#9aa9b9;font-size:.57rem;line-height:1.35;margin-top:3px}
+          .resumo-day-headline{padding:6px 0;border-bottom:1px solid #202b38}
+          .resumo-day-headline b{display:block;color:#e2eaf2;font-size:.65rem;line-height:1.3}
+          .resumo-day-headline span{display:block;color:#98a7b7;font-size:.57rem;line-height:1.35;margin-top:3px}
+        </style>
+        """, unsafe_allow_html=True)
+        st.markdown(brief_html, unsafe_allow_html=True)
+
+        st.markdown("#### Manchetes que dão contexto")
+        try:
+            macro_hub = get_macro_news_hub_cached("macro_news_hub_v1") or {}
+            from execution.news_macro_hub import translate_macro_news_items
+
+            macro_items = translate_macro_news_items((macro_hub.get("items") or [])[:8])
+            if macro_items:
+                for item in macro_items[:4]:
+                    title = str(item.get("title_pt") or item.get("title") or "Manchete")
+                    summary = textwrap.shorten(" ".join(str(item.get("summary_pt") or item.get("summary") or "Resumo indisponível.").split()), width=145, placeholder="…")
+                    st.markdown(
+                        f"<div class='resumo-day-headline'><b>{html.escape(title)}</b><span>{html.escape(summary)}</span></div>",
+                        unsafe_allow_html=True,
+                    )
+            else:
+                st.caption("Sem manchetes disponíveis no mural neste momento.")
+        except Exception as exc:
+            st.caption(f"Manchetes indisponíveis: {type(exc).__name__}")
+
+        with st.expander("Detalhes, bases e fontes por ativo", expanded=False):
+            for title, keys in (
+                ("Juros EUA", ("US02Y", "US10Y", "US30Y")),
+                ("Dólar e FX", ("DXY", "EURUSD", "AUDJPY")),
+                ("Ações EUA", ("SPX",)),
+                ("Brasil e real", ("EWZ", "USDBRL", "6L")),
+                ("Commodities", ("GOLD", "BRENT", "WTI")),
+            ):
+                st.markdown(f"**{title}**  \n" + "  \n".join(quote_line(key) for key in keys))
+            if dxy is not None and changes["EURUSD"]["pct"] is not None:
+                inverse = dxy > 0 and changes["EURUSD"]["pct"] < 0 or dxy < 0 and changes["EURUSD"]["pct"] > 0
+                st.caption(f"DXY e EUR/USD {'confirmam a relação inversa observada' if inverse else 'divergem da relação inversa típica'}; associação não é causalidade.")
+            if usdb is not None and sixl is not None:
+                coherent = (usdb > 0 and sixl < 0) or (usdb < 0 and sixl > 0)
+                st.caption(f"USD/BRL e 6L {'seguem sentidos opostos' if coherent else 'não mostram a relação inversa esperada'}; 6L é USD por BRL e não substitui o spot.")
+            if ewz is not None and usdb is not None:
+                confirmation = (ewz > 0 and usdb < 0) or (ewz < 0 and usdb > 0)
+                st.caption(f"EWZ e USD/BRL {'estão alinhados' if confirmation else 'divergem'} no recorte; sessões e instrumentos não são idênticos.")
+            if gold is not None or brent is not None or wti is not None:
+                st.caption("Movimentos de ouro e petróleo não identificam, isoladamente, causa nem direção futura.")
+            st.caption(f"WebSocket fresco: {available_live}/{len(RESUMO_FOCUS_ASSETS)} ativos. Perpétuos sintéticos são proxies, não cotações oficiais à vista.")
+
+    with cross_col:
+        st.markdown("### Leitura cruzada")
+        st.caption("Variações observadas entre classes; associação não comprova causalidade.")
         fig = make_subplots(
             rows=2, cols=1, shared_xaxes=False, vertical_spacing=0.24,
             subplot_titles=("Preços e moedas · variação %", "Treasuries · variação em bps"),
@@ -10975,7 +11084,7 @@ def render_resumo_daily_analysis():
         fig.add_vline(x=0, line_color="#64748B", line_dash="dot", line_width=1, row=1, col=1)
         fig.add_vline(x=0, line_color="#64748B", line_dash="dot", line_width=1, row=2, col=1)
         fig.update_layout(
-            template="plotly_dark", height=560, margin={"l": 8, "r": 34, "t": 58, "b": 8},
+            template="plotly_dark", height=500, margin={"l": 8, "r": 34, "t": 48, "b": 8},
             paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="#0d1219",
             bargap=0.34, showlegend=False, hoverlabel={"bgcolor": "#111923", "font_size": 12},
         )
@@ -10986,59 +11095,10 @@ def render_resumo_daily_analysis():
         fig.update_annotations(font={"size": 12, "color": "#C7D2E0"})
         if fig.data:
             st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False}, key="resumo_cross_asset_histogram")
-            st.caption("Passe o cursor nas barras para ver preço atual, referência, fonte, idade e base de comparação.")
+            st.caption("Passe o cursor para consultar preço, referência, fonte e base.")
         else:
             st.info("Histograma aguardando cotações com referência disponível.")
-        st.markdown(f"**JUROS EUA · {stress_level(('US02Y', 'US10Y', 'US30Y'), 3, 8, yields=True)}**")
-        st.markdown("  \n".join(quote_line(key) for key in ("US02Y", "US10Y", "US30Y")))
-        st.markdown(f"**DÓLAR E FX · {stress_level(('DXY', 'EURUSD', 'AUDJPY'), 0.35, 0.9)}**")
-        st.markdown("  \n".join(quote_line(key) for key in ("DXY", "EURUSD", "AUDJPY")))
-        if dxy is not None and changes["EURUSD"]["pct"] is not None:
-            inverse = dxy > 0 and changes["EURUSD"]["pct"] < 0 or dxy < 0 and changes["EURUSD"]["pct"] > 0
-            st.caption(f"DXY e EUR/USD {'confirmam a relação inversa observada' if inverse else 'divergem da relação inversa típica'} neste recorte; não implica causalidade.")
-        st.markdown(f"**AÇÕES EUA · {stress_level(('SPX',), 0.5, 1.0)}**")
-        st.markdown(quote_line("SPX"))
-        st.markdown(f"**BRASIL E REAL · {stress_level(('EWZ', 'USDBRL', '6L'), 0.5, 1.25)}**")
-        st.markdown("  \n".join(quote_line(key) for key in ("EWZ", "USDBRL", "6L")))
-        if usdb is not None and sixl is not None:
-            coherent = (usdb > 0 and sixl < 0) or (usdb < 0 and sixl > 0)
-            st.caption(f"USD/BRL e 6L {'movem-se em sentidos opostos, compatíveis com as unidades de cotação' if coherent else 'não mostram a relação inversa esperada; confira horário, base e instrumento'}. 6L é USD por BRL e não substitui o spot.")
-        if ewz is not None and usdb is not None:
-            confirmation = (ewz > 0 and usdb < 0) or (ewz < 0 and usdb > 0)
-            st.caption(f"EWZ e USD/BRL {'apontam uma leitura cruzada alinhada' if confirmation else 'divergem na leitura de Brasil'}; sessões e instrumentos não são idênticos.")
-        st.markdown(f"**COMMODITIES · {stress_level(('GOLD', 'BRENT', 'WTI'), 0.7, 1.5)}**")
-        st.markdown("  \n".join(quote_line(key) for key in ("GOLD", "BRENT", "WTI")))
-        if gold is not None or brent is not None or wti is not None:
-            gold_read = "ouro avança, compatível com procura por proteção neste recorte" if gold is not None and gold > 0.3 else "ouro recua" if gold is not None and gold < -0.3 else "ouro sem deslocamento relevante" if gold is not None else "ouro sem dado comparável"
-            oil_moves = [value for value in (brent, wti) if value is not None]
-            if oil_moves and all(value > 0.3 for value in oil_moves):
-                oil_read = "petróleo sobe nos referenciais disponíveis, elevando atenção para energia/inflação"
-            elif oil_moves and all(value < -0.3 for value in oil_moves):
-                oil_read = "petróleo recua nos referenciais disponíveis, aliviando pressão de energia no recorte"
-            elif oil_moves:
-                oil_read = "Brent e WTI divergem ou têm movimento contido"
-            else:
-                oil_read = "petróleo sem dado comparável"
-            st.caption(f"Contexto: {gold_read}; {oil_read}. Movimentos não identificam, isoladamente, causa nem direção futura.")
-        st.caption(f"WebSocket fresco: {available_live}/{len(RESUMO_FOCUS_ASSETS)} ativos. Perpétuos sintéticos são proxies, não cotações oficiais à vista; a classificação de pressão é descritiva, não um sinal de operação.")
-
-    with news_col:
-        st.markdown("#### Manchetes que dão contexto")
-        try:
-            macro_hub = get_macro_news_hub_cached("macro_news_hub_v1") or {}
-            from execution.news_macro_hub import translate_macro_news_items
-
-            macro_items = translate_macro_news_items((macro_hub.get("items") or [])[:8])
-            if macro_items:
-                for item in macro_items[:4]:
-                    st.markdown(f"**{item.get('title_pt') or item.get('title') or 'Manchete'}**")
-                    summary = item.get("summary_pt") or item.get("summary") or "Resumo indisponível no feed."
-                    st.caption(textwrap.shorten(" ".join(str(summary).split()), width=300, placeholder="…"))
-                    st.divider()
-            else:
-                st.caption("Sem manchetes disponíveis no mural neste momento.")
-        except Exception as exc:
-            st.caption(f"Manchetes indisponíveis: {type(exc).__name__}")
+    st.caption(f"WebSocket fresco: {available_live}/{len(RESUMO_FOCUS_ASSETS)} ativos. Perpétuos sintéticos são proxies, não cotações oficiais à vista; leituras descritivas, não sinais de operação.")
     st.caption("Movimentos comparados ao fechamento anterior disponível. Moedas 24/7 podem usar base móvel de 24h; diferenças de horário, sintéticos e bases limitam comparações. Correlação não comprova causalidade.")
 
 
