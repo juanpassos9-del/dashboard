@@ -1,7 +1,11 @@
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
-from execution.summary_calendar import find_next_summary_event, split_summary_calendar_events
+from execution.summary_calendar import (
+    find_next_summary_event,
+    split_all_summary_calendar_events,
+    split_summary_calendar_events,
+)
 
 
 def test_summary_calendar_splits_today_and_upcoming_events_by_impact():
@@ -42,6 +46,20 @@ def test_empty_or_missing_calendar_returns_empty_agendas():
     assert not today and not upcoming
     assert week_start == date(2026, 11, 30)
     assert week_end == date(2026, 12, 6)
+
+
+def test_all_calendar_events_include_low_impact_and_holidays_ordered_by_tier():
+    events = [
+        {"date": "2026-11-30", "time": "08:00", "impact": "LOW", "event": "Baixo"},
+        {"date": "2026-11-30", "time": "09:00", "impact": "HIGH", "event": "Alto"},
+        {"date": "2026-11-30", "time": "10:00", "impact": "MEDIUM", "event": "Médio"},
+        {"date": "2026-12-01", "time": "11:00", "impact": "HOLIDAY", "event": "Feriado"},
+    ]
+
+    today, upcoming, _, _ = split_all_summary_calendar_events(events, date(2026, 11, 30))
+
+    assert [event["event"] for event in today] == ["Alto", "Médio", "Baixo"]
+    assert [event["event"] for event in upcoming] == ["Feriado"]
 
 
 def test_finds_next_relevant_event_and_ignores_past_and_low_impact():

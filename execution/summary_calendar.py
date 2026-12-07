@@ -19,6 +19,19 @@ def _is_relevant(event: dict[str, Any]) -> bool:
     return impact in {"high", "medium", "alto", "médio", "medio"}
 
 
+def _impact_tier(event: dict[str, Any]) -> int:
+    impact = str(event.get("impact") or event.get("importance") or event.get("Impact") or "").strip().casefold()
+    if impact in {"high", "alto"}:
+        return 0
+    if impact in {"medium", "médio", "medio"}:
+        return 1
+    if impact in {"low", "baixo"}:
+        return 2
+    if impact in {"holiday", "feriado"}:
+        return 3
+    return 4
+
+
 def _sort_key(event: dict[str, Any]) -> tuple[str, str, int]:
     event_day = _event_date(event)
     impact = str(event.get("impact") or event.get("importance") or event.get("Impact") or "").casefold()
@@ -51,6 +64,33 @@ def split_summary_calendar_events(
         if week_start <= _event_date(event) <= week_end
     ]
     return sorted(today_events, key=_sort_key), sorted(week_events, key=_sort_key), week_start, week_end
+
+
+def split_all_summary_calendar_events(
+    events: list[dict[str, Any]] | None,
+    today: date,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], date, date]:
+    """Return all dated events for today and the remaining local calendar week."""
+    week_end = today + timedelta(days=(6 - today.weekday()))
+    if today.weekday() == 6:
+        week_end = today + timedelta(days=7)
+    week_start = today + timedelta(days=1)
+    valid = [
+        event for event in (events or [])
+        if isinstance(event, dict) and _event_date(event) is not None
+    ]
+
+    def sort_key(event: dict[str, Any]) -> tuple[str, int, str]:
+        event_day = _event_date(event)
+        return (
+            event_day.isoformat() if event_day else "9999-12-31",
+            _impact_tier(event),
+            str(event.get("time") or event.get("Hora") or "99:99"),
+        )
+
+    today_events = [event for event in valid if _event_date(event) == today]
+    week_events = [event for event in valid if week_start <= _event_date(event) <= week_end]
+    return sorted(today_events, key=sort_key), sorted(week_events, key=sort_key), week_start, week_end
 
 
 def find_next_summary_event(

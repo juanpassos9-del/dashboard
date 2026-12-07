@@ -11367,47 +11367,98 @@ def _render_resumo_calendar_panel(events, today, global_data):
             details = f"Atual {actual} · {details}"
         date_prefix = f"{event_date[8:10]}/{event_date[5:7]} · " if day_label and len(event_date) >= 10 else ""
         interpretation = ""
+        scenario_html = ""
         if interpret:
             try:
                 reading = interpret_event(event, global_data=global_data)
                 interpretation = str(reading.get("operational_summary") or "")
+                asset_impacts = reading.get("asset_impacts") or {}
+                risk = str(reading.get("risk_classification") or "").casefold()
+                shock = str(reading.get("macro_shock") or "").casefold()
+
+                def direction(value):
+                    text = str(value or "").casefold()
+                    if any(term in text for term in ("risk-on forte", "risk-on moderado", "pressão de alta", "pressao de alta", "tende a subir", "alta do dólar", "subir")):
+                        return "↑ possível", "up"
+                    if any(term in text for term in ("risk-off forte", "risk-off moderado", "alívio", "alivio", "queda", "tende a cair", "cair")):
+                        return "↓ possível", "down"
+                    return "misto / incerto", "flat"
+
+                indices_value = asset_impacts.get("S&P 500") or asset_impacts.get("Nasdaq") or risk
+                dxy_value = asset_impacts.get("DXY", "")
+                rates_value = asset_impacts.get("Juros", "")
+                indices = direction(indices_value)
+                dxy = direction(dxy_value)
+                rates = direction(rates_value)
+                gold_basis = " ".join((shock, str(dxy_value), str(rates_value))).casefold()
+                if any(term in gold_basis for term in ("desinflacionario", "dovish", "alívio", "alivio", "queda")):
+                    gold = ("↑ possível", "up")
+                elif any(term in gold_basis for term in ("inflacionário", "inflacionario", "hawkish", "subir", "pressão de alta", "pressao de alta")):
+                    gold = ("↓ possível", "down")
+                else:
+                    gold = ("misto / incerto", "flat")
+                chips = [("Índices EUA", indices), ("DXY", dxy), ("Treasuries", rates), ("Ouro", gold)]
+                if asset_impacts:
+                    chip_html = "".join(
+                        f"<span class='resumo-scenario {tone}'><b>{html.escape(name)}</b> {html.escape(value)}</span>"
+                        for name, (value, tone) in chips
+                    )
+                    scenario_html = (
+                        "<div class='resumo-scenario-wrap'><span class='resumo-scenario-label'>CENÁRIO CONDICIONAL · NÃO É PREVISÃO</span>"
+                        f"<div class='resumo-scenario-chips'>{chip_html}</div></div>"
+                    )
+                else:
+                    scenario_html = "<div class='resumo-calendar-detail'>Direção não inferida: depende do resultado versus consenso.</div>"
             except Exception:
                 interpretation = ""
         card = (
             "<div class='resumo-calendar-event'>"
             f"<div class='resumo-calendar-meta'>{html.escape(date_prefix + time_label)} · {html.escape(currency)}"
-            f"<span style='color:{impact_color};float:right;font-weight:850'>{impact_label}</span></div>"
+            f"<span class='resumo-impact {impact_class}'>{impact_label}</span></div>"
             f"<div class='resumo-calendar-name'>{html.escape(label)}</div>"
             f"<div class='resumo-calendar-detail'>{html.escape(details)}</div>"
             f"{f'<div class=\"resumo-calendar-detail\">{html.escape(interpretation)}</div>' if interpretation else ''}"
+            f"{scenario_html}"
             "</div>"
         )
         st.markdown(card, unsafe_allow_html=True)
 
     st.markdown("""
     <style>
-      .resumo-calendar-event{padding:8px 0;border-bottom:1px solid #273241}
-      .resumo-calendar-meta{font-size:.62rem;color:#8fa0b3;font-weight:750}
-      .resumo-calendar-name{font-size:.75rem;color:#f1f5f9;font-weight:800;margin-top:3px;line-height:1.25}
-      .resumo-calendar-detail{font-size:.61rem;color:#9aa9b9;margin-top:3px;line-height:1.3}
+      .resumo-calendar-legend{display:flex;flex-wrap:wrap;gap:7px;margin:8px 0 14px}
+      .resumo-calendar-legend span,.resumo-impact{border:1px solid currentColor;border-radius:3px;padding:3px 6px;font-size:.58rem;font-weight:800;letter-spacing:.02em}
+      .resumo-calendar-legend .high,.resumo-impact.high{color:#ff727b;background:#ff727b14}
+      .resumo-calendar-legend .medium,.resumo-impact.medium{color:#f4c95d;background:#f4c95d14}
+      .resumo-calendar-legend .low,.resumo-impact.low{color:#65b8e8;background:#65b8e814}
+      .resumo-calendar-legend .holiday,.resumo-impact.holiday,.resumo-impact.unknown{color:#9aa9b9;background:#9aa9b914}
+      .resumo-calendar-event{padding:10px 0;border-bottom:1px solid #273241}
+      .resumo-calendar-meta{font-size:.64rem;color:#8fa0b3;font-weight:750;display:flex;align-items:center;gap:8px}
+      .resumo-impact{margin-left:auto}
+      .resumo-calendar-name{font-size:.82rem;color:#f1f5f9;font-weight:800;margin-top:4px;line-height:1.3}
+      .resumo-calendar-detail{font-size:.68rem;color:#9aa9b9;margin-top:4px;line-height:1.4}
+      .resumo-scenario-wrap{margin-top:7px}
+      .resumo-scenario-label{font-size:.54rem;color:#8796a8;font-weight:800}
+      .resumo-scenario-chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:4px}
+      .resumo-scenario{font-size:.59rem;padding:3px 6px;border-radius:3px;background:#171d25;color:#bac5d1}
+      .resumo-scenario b{color:#e7edf4;margin-right:3px}
+      .resumo-scenario.up{border-left:2px solid #28c58a}.resumo-scenario.down{border-left:2px solid #f05d68}.resumo-scenario.flat{border-left:2px solid #f4c95d}
     </style>
     """, unsafe_allow_html=True)
-    if today_events:
-        for event in today_events[:4]:
-            render_event(event, interpret=True)
-        if len(today_events) > 4:
-            st.caption(f"+ {len(today_events) - 4} eventos de impacto alto/médio hoje")
-    else:
-        st.caption("Sem eventos de impacto alto ou médio listados para hoje.")
-
-    st.markdown("**Próximos eventos da semana**")
-    if week_events:
-        for event in week_events[:6]:
-            render_event(event, day_label=True)
-        if len(week_events) > 6:
-            st.caption(f"+ {len(week_events) - 6} eventos relevantes nesta semana")
-    else:
-        st.caption("Nenhum evento de impacto alto ou médio listado para os próximos dias da semana.")
+    today_tab, week_tab = st.tabs([f"Hoje · {len(today_events)}", f"Restante da semana · {len(week_events)}"])
+    with today_tab:
+        if today_events:
+            for event in today_events:
+                impact = str(event.get("impact") or event.get("importance") or event.get("Impact") or "").strip().upper()
+                render_event(event, interpret=impact in {"HIGH", "ALTO", "MEDIUM", "MÉDIO", "MEDIO"})
+        else:
+            st.caption("Nenhum evento listado para hoje.")
+    with week_tab:
+        if week_events:
+            for event in week_events:
+                impact = str(event.get("impact") or event.get("importance") or event.get("Impact") or "").strip().upper()
+                render_event(event, day_label=True, interpret=impact in {"HIGH", "ALTO", "MEDIUM", "MÉDIO", "MEDIO"})
+        else:
+            st.caption("Nenhum evento listado para os próximos dias da semana.")
 
 
 def pagina_resumo():
@@ -11450,8 +11501,8 @@ def pagina_resumo():
         datetime.now(ZoneInfo("America/Sao_Paulo")),
     )
 
-    st.markdown("### Notícias e agenda de mercado")
-    mural_col, feed_col, calendar_col = st.columns([1.2, 0.95, 0.9], gap="medium")
+    st.markdown("### Notícias")
+    mural_col, feed_col = st.columns([1, 1], gap="medium")
     with mural_col:
         try:
             render_macro_news_hub(show_briefing=False, max_items=10, height=760)
@@ -11460,8 +11511,7 @@ def pagina_resumo():
     with feed_col:
         render_terminal_global_news_styles()
         render_bloomberg_news_feed_fragment(compact=True)
-    with calendar_col:
-        _render_resumo_calendar_panel(events, today, global_data)
+    _render_resumo_calendar_panel(events, today, global_data)
 
     render_resumo_daily_analysis()
 
