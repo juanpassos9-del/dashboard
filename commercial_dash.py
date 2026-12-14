@@ -11835,7 +11835,13 @@ def pagina_resumo():
             events = live_events
 
     render_resumo_daily_analysis()
-    _render_resumo_calendar_panel(events, today, global_data)
+    calendar_col, yield_curve_col = st.columns([1.15, 0.85], gap="medium")
+    with calendar_col:
+        _render_resumo_calendar_panel(events, today, global_data)
+    with yield_curve_col:
+        st.markdown("#### Curva de juros americana")
+        render_yield_curve_regime_panel()
+        render_koyfin_terminal_global_embed()
 
     _render_resumo_executive_summary(
         global_data,
