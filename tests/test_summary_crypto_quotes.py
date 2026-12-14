@@ -24,6 +24,8 @@ def test_summary_quotes_prefer_fresh_websocket_over_rest_fallback():
     assert result["ETH"]["price"] == 3200
     assert result["ETH"]["source"] == "OKX WebSocket"
     assert result["ETH"]["is_realtime"] is True
+    assert result["ETH"]["change_24h"] == 1.2
+    assert result["ETH"]["change_basis"] == "exchange_rolling_24h"
 
 
 def test_summary_quotes_reject_stale_ticks_and_mark_rest_fallback():
@@ -37,3 +39,4 @@ def test_summary_quotes_reject_stale_ticks_and_mark_rest_fallback():
     assert result["BTC"]["price"] == 59900
     assert result["BTC"]["source"] == "OKX REST fallback"
     assert result["BTC"]["is_realtime"] is False
+    assert result["BTC"]["change_basis"] == "exchange_rolling_24h"

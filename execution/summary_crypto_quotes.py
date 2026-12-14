@@ -63,6 +63,8 @@ def resolve_summary_crypto_quotes(
                 **tick,
                 "asset": asset,
                 "price": price,
+                "change_24h": tick.get("change_pct_24h"),
+                "change_basis": "exchange_rolling_24h",
                 "exchange": provider,
                 "instrument": instrument,
                 "market_type": "Spot",
@@ -78,6 +80,8 @@ def resolve_summary_crypto_quotes(
             resolved[asset] = {
                 **fallback,
                 "asset": asset,
+                "change_24h": fallback.get("change_pct_24h"),
+                "change_basis": "exchange_rolling_24h",
                 "source": f"{fallback.get('exchange') or 'CryptoDash'} REST fallback",
                 "is_realtime": False,
             }
