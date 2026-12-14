@@ -11835,6 +11835,7 @@ def pagina_resumo():
             events = live_events
 
     render_resumo_daily_analysis()
+    _render_resumo_calendar_panel(events, today, global_data)
 
     _render_resumo_executive_summary(
         global_data,
@@ -11853,8 +11854,6 @@ def pagina_resumo():
     with feed_col:
         render_terminal_global_news_styles()
         render_bloomberg_news_feed_fragment(compact=True)
-    _render_resumo_calendar_panel(events, today, global_data)
-
     try:
         br_rows = _fetch_resumo_b3_quotes()
     except Exception as exc:
