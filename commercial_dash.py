@@ -10614,7 +10614,8 @@ def render_resumo_quote_boards(br_rows):
         quote_history[symbol] = price_value
         pulse = f" pulse-{pulse_direction.get(symbol, '')}" if live and now_mono < pulse_until.get(symbol, 0) else ""
         move_class = "positive" if change_value is not None and change_value >= 0 else "negative"
-        price_label = f"{currency.strip()} {price_value:,.2f}"
+        precision = 6 if currency.strip() == "US$" and price_value < 1 else 4 if currency.strip() == "US$" and price_value < 100 else 2
+        price_label = f"{currency.strip()} {price_value:,.{precision}f}"
         change_label = f"{change_value:+.2f}%" if change_value is not None else "sem variação"
         sublabel = "5 pregões " + (f"{float(weekly):+.2f}%" if weekly is not None else "—") if weekly is not None or not live else source
         source_label = "WS AO VIVO" if live else source
@@ -10631,7 +10632,7 @@ def render_resumo_quote_boards(br_rows):
     st.markdown("#### Grades de cotações")
     st.markdown("""
     <style>
-      .resumo-boards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:start}
+      .resumo-boards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:start}
       .resumo-board{min-width:0;border:1px solid #273241;border-radius:7px;background:#0d1219;padding:12px}
       .resumo-board-title{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 0 10px;color:#f1f5f9;font-size:.94rem;font-weight:800}
       .resumo-board-meta{color:#91a0b2;font-size:.65rem;font-weight:600}
@@ -10649,7 +10650,7 @@ def render_resumo_quote_boards(br_rows):
       @keyframes resumo-pulse-up{0%,100%{background:#111923;border-color:#26313e}25%,65%{background:#10382b;border-color:#20c98b;box-shadow:0 0 14px #18c78b35}45%{background:#17251f}}
       @keyframes resumo-pulse-down{0%,100%{background:#111923;border-color:#26313e}25%,65%{background:#3a2026;border-color:#f05d68;box-shadow:0 0 14px #f05d6838}45%{background:#281d22}}
       .resumo-quote.pulse-up{animation:resumo-pulse-up 1.5s ease-out both}.resumo-quote.pulse-down{animation:resumo-pulse-down 1.5s ease-out both}
-      @media(max-width:1100px){.resumo-boards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+      @media(max-width:1350px){.resumo-boards{grid-template-columns:repeat(2,minmax(0,1fr))}}
       @media(max-width:700px){.resumo-boards{grid-template-columns:1fr}.resumo-quote-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
       @media(prefers-reduced-motion:reduce){.resumo-quote.pulse-up,.resumo-quote.pulse-down{animation:none}}
     </style>
@@ -10689,6 +10690,48 @@ def render_resumo_quote_boards(br_rows):
     brazil_session = max((row.get("date", "") for row in br_rows or []), default="sem dado")
     world_source_note = "WS Binance / OKX / BingX · ações tokenizadas e índices perpétuos sintéticos"
     brazil_source_note = f"Yahoo Finance · fechamento diário · pregão {brazil_session} · sem WebSocket B3 mapeado"
+
+    from execution.summary_crypto_quotes import (
+        SUMMARY_CRYPTO_ASSETS,
+        SUMMARY_CRYPTO_LABELS,
+        resolve_summary_crypto_quotes,
+        summary_crypto_subscriptions,
+    )
+
+    crypto_hub = get_cryptodash_realtime_hub()
+    crypto_hub.configure_group("resumo_crypto", summary_crypto_subscriptions())
+    crypto_quotes = resolve_summary_crypto_quotes(crypto_hub.latest_quotes())
+    if len(crypto_quotes) < len(SUMMARY_CRYPTO_ASSETS):
+        try:
+            fallback = _fetch_resumo_crypto_rest_cached() or {}
+            crypto_quotes = resolve_summary_crypto_quotes(
+                crypto_hub.latest_quotes(), fallback.get("quotes") or []
+            )
+        except Exception:
+            pass
+    crypto_cards = []
+    for asset in SUMMARY_CRYPTO_ASSETS:
+        quote = crypto_quotes.get(asset) or {}
+        try:
+            price = float(quote.get("price"))
+            change = float(quote.get("change_pct_24h")) if quote.get("change_pct_24h") is not None else None
+            if not math.isfinite(price) or price <= 0:
+                price = None
+        except (TypeError, ValueError, OverflowError):
+            price, change = None, None
+        source = str(quote.get("source") or "Aguardando cotação")
+        age = quote.get("age_seconds")
+        live = bool(quote.get("is_realtime"))
+        if live and age is not None:
+            try:
+                source = f"{source} · {int(float(age))}s"
+            except (TypeError, ValueError, OverflowError):
+                pass
+        crypto_cards.append(quote_card(
+            asset, SUMMARY_CRYPTO_LABELS[asset], price, change, source,
+            live=live, currency="US$",
+        ))
+
     st.markdown(
         "<div class='resumo-boards'>"
         f"<section class='resumo-board'><h3 class='resumo-board-title'>Mundo <span class='resumo-board-meta'>WS quando disponível</span></h3>"
@@ -10700,6 +10743,9 @@ def render_resumo_quote_boards(br_rows):
         f"<section class='resumo-board'><h3 class='resumo-board-title'>Commodities <span class='resumo-board-meta'>ouro · Brent · WTI</span></h3>"
         f"<div class='resumo-quote-grid'>{''.join(commodity_cards) or '<div class=\"resumo-quote-name\">Cotações indisponíveis</div>'}</div>"
         "<div class='resumo-board-meta' style='margin-top:9px'>WebSocket quando disponível · proxies sintéticos identificados na origem</div></section>"
+        f"<section class='resumo-board'><h3 class='resumo-board-title'>Cripto <span class='resumo-board-meta'>variação móvel 24h</span></h3>"
+        f"<div class='resumo-quote-grid'>{''.join(crypto_cards) or '<div class=\"resumo-quote-name\">Cotações cripto indisponíveis</div>'}</div>"
+        "<div class='resumo-board-meta' style='margin-top:9px'>WebSocket priorizado · REST como fallback</div></section>"
         "</div>",
         unsafe_allow_html=True,
     )
@@ -10717,8 +10763,8 @@ RESUMO_FOCUS_ASSETS = (
     {"key": "EURUSD", "label": "EUR/USD", "kind": "price", "aliases": ("EURUSD=X", "EURUSD", "EUR/USD")},
     {"key": "AUDJPY", "label": "AUD/JPY", "kind": "price", "aliases": ("AUDJPY=X", "AUDJPY", "AUD/JPY")},
     {"key": "EWZ", "label": "EWZ", "kind": "price", "aliases": ("EWZ", "EWZ (BRAZIL ETF)")},
-    {"key": "USDBRL", "label": "USD/BRL", "kind": "price", "aliases": ("BRL=X", "USDBRL", "USD/BRL", "USDBRL (COMERCIAL)")},
-    {"key": "6L", "label": "6L · Real CME", "kind": "price", "aliases": ("6L=F", "6L", "6L (REAL CME)")},
+    {"key": "USDTBRL", "label": "USDT/BRL", "kind": "price", "aliases": ("USDBRL", "USDTBRL", "USDT/BRL", "BRL=X", "USD/BRL", "USDBRL (COMERCIAL)")},
+    {"key": "BRLUSD", "label": "BRL/USD", "kind": "price", "aliases": ("BRLUSD", "BRL/USD")},
     {"key": "GOLD", "label": "Ouro", "kind": "price", "aliases": ("GC=F", "GOLD", "OURO")},
     {"key": "BRENT", "label": "Petróleo Brent", "kind": "price", "aliases": ("BZ=F", "BRENT OIL", "BRENT")},
     {"key": "WTI", "label": "Petróleo WTI", "kind": "price", "aliases": ("CL=F", "WTI OIL", "WTI")},
@@ -10736,6 +10782,44 @@ def _resumo_match_quote(assets, aliases):
         if wanted & normalized:
             return item
     return {}
+
+
+def _resumo_inverse_fx_quote(quote, *, symbol, name):
+    """Create an inverse FX quote while preserving source and freshness metadata."""
+    if not isinstance(quote, dict):
+        return {}
+    try:
+        price = float(quote.get("price") or quote.get("regular_price") or quote.get("last_price"))
+        if not math.isfinite(price) or price <= 0:
+            return {}
+    except (TypeError, ValueError, OverflowError):
+        return {}
+    inverse = dict(quote, symbol=symbol, name=name, price=1 / price)
+    inverse["source"] = f"Inverse · {quote.get('source') or 'FX source'}"
+    inverse["derived_from"] = quote.get("symbol") or quote.get("source_symbol") or "USDT/BRL"
+    for field in ("prev_close", "previous_close", "regular_prev_close"):
+        try:
+            value = float(quote.get(field))
+            if math.isfinite(value) and value > 0:
+                inverse[field] = 1 / value
+        except (TypeError, ValueError, OverflowError):
+            continue
+    for field in ("change", "change_24h", "regular_change"):
+        try:
+            pct = float(quote.get(field))
+            if math.isfinite(pct) and 1 + pct / 100 > 0:
+                inverse[field] = (1 / (1 + pct / 100) - 1) * 100
+        except (TypeError, ValueError, OverflowError):
+            continue
+    if quote.get("change_basis") == "exchange_rolling_24h":
+        try:
+            original_change = float(quote.get("change_24h") if quote.get("change_24h") is not None else quote.get("change"))
+            inverse_change = (1 / (1 + original_change / 100) - 1) * 100
+            if 1 + inverse_change / 100 > 0:
+                inverse["prev_close"] = inverse["price"] / (1 + inverse_change / 100)
+        except (TypeError, ValueError, ZeroDivisionError, OverflowError):
+            pass
+    return inverse
 
 
 @st.cache_data(ttl=30, show_spinner=False)
@@ -10830,6 +10914,11 @@ def _resumo_focus_snapshot():
                 "market_type": audjpy_rest.get("market_type") or "Índice Forex perpétuo",
             })
         resolved[spec["key"]] = quote
+    inverse_brlusd = _resumo_inverse_fx_quote(
+        resolved.get("USDTBRL"), symbol="BRLUSD", name="BRL/USD"
+    )
+    if inverse_brlusd:
+        resolved["BRLUSD"] = inverse_brlusd
     return resolved, global_data
 
 
@@ -10858,6 +10947,15 @@ def render_resumo_daily_analysis():
         except (TypeError, ValueError, OverflowError):
             reference = None
         basis = "Fechamento anterior" if reference is not None else "Sem fechamento anterior no snapshot"
+        if quote.get("change_basis") == "exchange_rolling_24h":
+            pct_24h = quote.get("change_24h") if quote.get("change_24h") is not None else quote.get("change")
+            try:
+                pct_24h = float(pct_24h)
+                if price is not None and 1 + pct_24h / 100 > 0:
+                    reference = price / (1 + pct_24h / 100)
+                    basis = "Base móvel 24h · WebSocket"
+            except (TypeError, ValueError, ZeroDivisionError, OverflowError):
+                pass
         if key == "AUDJPY" and reference is None and price is not None and quote.get("change_24h") is not None:
             try:
                 pct_24h = float(quote["change_24h"])
@@ -10877,15 +10975,13 @@ def render_resumo_daily_analysis():
             age_label = "idade n/d"
         if key == "AUDJPY" and price is not None and not quote.get("is_realtime"):
             source = "Sem WebSocket no motor global"
-        if key == "6L" and "WebSocket" not in source:
-            source = f"{source} · fallback, sem WS mapeado"
         changes[key].update({"source": source, "age_label": age_label, "freshness": freshness_state, "label": label})
 
     available_live = sum(bool((quotes.get(spec["key"]) or {}).get("is_realtime")) for spec in RESUMO_FOCUS_ASSETS)
     spx = changes["SPX"]["pct"]
     dxy = changes["DXY"]["pct"]
-    usdb = changes["USDBRL"]["pct"]
-    sixl = changes["6L"]["pct"]
+    usdtbrl = changes["USDTBRL"]["pct"]
+    brlusd = changes["BRLUSD"]["pct"]
     audjpy = changes["AUDJPY"]["pct"]
     ewz = changes["EWZ"]["pct"]
     gold = changes["GOLD"]["pct"]
@@ -10904,13 +11000,13 @@ def render_resumo_daily_analysis():
             movement_text = f"yield {('em alta' if delta_bps > 0 else 'cedendo' if delta_bps < 0 else 'estável')} {abs(delta_bps):.1f} bps"
         else:
             movement_text = f"{('positivo' if item['pct'] > 0 else 'negativo' if item['pct'] < 0 else 'estável')} {item['pct']:+.2f}%"
-        price_text = f"{item['price']:.3f}%" if item["kind"] == "yield" else f"{item['price']:.4f}" if key == "6L" else f"{item['price']:,.4f}" if item['price'] < 100 else f"{item['price']:,.2f}"
+        price_text = f"{item['price']:.3f}%" if item["kind"] == "yield" else f"{item['price']:,.4f}" if item['price'] < 100 else f"{item['price']:,.2f}"
         reference_text = f"{item['reference']:.3f}%" if item["kind"] == "yield" and item["reference"] is not None else f"{item['reference']:.4f}" if key == "6L" and item["reference"] is not None else f"{item['reference']:,.4f}" if item["reference"] is not None and item["reference"] < 100 else f"{item['reference']:,.2f}" if item["reference"] is not None else "—"
-        basis_note = "; base móvel 24h" if "móvel" in item["basis"] else ""
+        reference_label = "base móvel 24h" if "móvel" in item["basis"] else "fechamento"
         provenance = f"{item['source']}, {item['age_label']}, {item['freshness']}"
         if key in {"US02Y", "US10Y", "US30Y", "DXY", "SPX", "EURUSD", "EWZ"} and "perpétuo" in str((quotes.get(key) or {}).get("market_type", "")).lower():
             provenance += "; referência sintética"
-        return f"**{item['label']}** {movement_text}; atual {price_text} vs. fechamento {reference_text}{basis_note}. _{provenance}_"
+        return f"**{item['label']}** {movement_text}; atual {price_text} vs. {reference_label} {reference_text}. _{provenance}_"
 
     def stress_level(keys, threshold_attention, threshold_high, *, yields=False):
         values = []
@@ -10951,8 +11047,8 @@ def render_resumo_daily_analysis():
             risk_summary = "Ações firmes e dólar cedendo" if spx > 0 and dxy < 0 else "Ações pressionadas e dólar firme" if spx < 0 and dxy > 0 else "Ações e dólar sem confirmação entre si"
         else:
             risk_summary = "Relação entre ações e dólar incompleta"
-        if ewz is not None and usdb is not None:
-            brazil_summary = "EWZ e USD/BRL alinhados" if (ewz > 0 > usdb or ewz < 0 < usdb) else "EWZ e USD/BRL divergem"
+        if ewz is not None and brlusd is not None:
+            brazil_summary = "EWZ e BRL/USD alinhados" if (ewz > 0 and brlusd > 0) or (ewz < 0 and brlusd < 0) else "EWZ e BRL/USD divergem"
         else:
             brazil_summary = "Leitura de Brasil incompleta"
 
@@ -10960,7 +11056,7 @@ def render_resumo_daily_analysis():
             ("RISCO GLOBAL", risk_summary, f"{move_compact('SPX')} · {move_compact('DXY')}", stress_level(("SPX", "DXY"), 0.5, 1.0)),
             ("JUROS EUA", rates_summary, " · ".join(move_compact(key) for key in ("US02Y", "US10Y", "US30Y")), stress_level(("US02Y", "US10Y", "US30Y"), 3, 8, yields=True)),
             ("DÓLAR & FX", "Câmbio confirma ou diverge do movimento do dólar", " · ".join(move_compact(key) for key in ("EURUSD", "AUDJPY")), stress_level(("DXY", "EURUSD", "AUDJPY"), 0.35, 0.9)),
-            ("BRASIL", brazil_summary, " · ".join(move_compact(key) for key in ("EWZ", "USDBRL", "6L")), stress_level(("EWZ", "USDBRL", "6L"), 0.5, 1.25)),
+            ("BRASIL", brazil_summary, " · ".join(move_compact(key) for key in ("EWZ", "BRLUSD", "USDTBRL")), stress_level(("EWZ", "BRLUSD", "USDTBRL"), 0.5, 1.25)),
             ("COMMODITIES", "Ouro e petróleo: movimento do recorte", " · ".join(move_compact(key) for key in ("GOLD", "BRENT", "WTI")), stress_level(("GOLD", "BRENT", "WTI"), 0.7, 1.5)),
         ]
 
@@ -11020,19 +11116,19 @@ def render_resumo_daily_analysis():
                 ("Juros EUA", ("US02Y", "US10Y", "US30Y")),
                 ("Dólar e FX", ("DXY", "EURUSD", "AUDJPY")),
                 ("Ações EUA", ("SPX",)),
-                ("Brasil e real", ("EWZ", "USDBRL", "6L")),
+                ("Brasil e real", ("EWZ", "BRLUSD", "USDTBRL")),
                 ("Commodities", ("GOLD", "BRENT", "WTI")),
             ):
                 st.markdown(f"**{title}**  \n" + "  \n".join(quote_line(key) for key in keys))
             if dxy is not None and changes["EURUSD"]["pct"] is not None:
                 inverse = dxy > 0 and changes["EURUSD"]["pct"] < 0 or dxy < 0 and changes["EURUSD"]["pct"] > 0
                 st.caption(f"DXY e EUR/USD {'confirmam a relação inversa observada' if inverse else 'divergem da relação inversa típica'}; associação não é causalidade.")
-            if usdb is not None and sixl is not None:
-                coherent = (usdb > 0 and sixl < 0) or (usdb < 0 and sixl > 0)
-                st.caption(f"USD/BRL e 6L {'seguem sentidos opostos' if coherent else 'não mostram a relação inversa esperada'}; 6L é USD por BRL e não substitui o spot.")
-            if ewz is not None and usdb is not None:
-                confirmation = (ewz > 0 and usdb < 0) or (ewz < 0 and usdb > 0)
-                st.caption(f"EWZ e USD/BRL {'estão alinhados' if confirmation else 'divergem'} no recorte; sessões e instrumentos não são idênticos.")
+            if brlusd is not None and usdtbrl is not None:
+                coherent = (brlusd > 0 and usdtbrl < 0) or (brlusd < 0 and usdtbrl > 0)
+                st.caption(f"BRL/USD e USDT/BRL {'mantêm relação inversa' if coherent else 'não confirmam relação inversa no recorte'}; BRL/USD é o inverso derivado da cotação USDT/BRL.")
+            if ewz is not None and brlusd is not None:
+                confirmation = (ewz > 0 and brlusd > 0) or (ewz < 0 and brlusd < 0)
+                st.caption(f"EWZ e BRL/USD {'estão alinhados' if confirmation else 'divergem'} no recorte; sessões e instrumentos não são idênticos.")
             if gold is not None or brent is not None or wti is not None:
                 st.caption("Movimentos de ouro e petróleo não identificam, isoladamente, causa nem direção futura.")
             st.caption(f"WebSocket fresco: {available_live}/{len(RESUMO_FOCUS_ASSETS)} ativos. Perpétuos sintéticos são proxies, não cotações oficiais à vista.")
@@ -11044,7 +11140,7 @@ def render_resumo_daily_analysis():
             rows=2, cols=1, shared_xaxes=False, vertical_spacing=0.24,
             subplot_titles=("Preços e moedas · variação %", "Treasuries · variação em bps"),
         )
-        price_keys = ("SPX", "DXY", "EURUSD", "AUDJPY", "EWZ", "USDBRL", "6L", "GOLD", "BRENT", "WTI")
+        price_keys = ("SPX", "DXY", "EURUSD", "AUDJPY", "EWZ", "BRLUSD", "USDTBRL", "GOLD", "BRENT", "WTI")
         yield_keys = ("US02Y", "US10Y", "US30Y")
         bar_colors = {"positive": "#20C997", "negative": "#F05D68", "neutral": "#8B98A8"}
 
@@ -11112,77 +11208,15 @@ def _fetch_resumo_crypto_rest_cached():
 
 @st.fragment(run_every=5)
 def render_resumo_crypto_panel():
-    from execution.summary_crypto_quotes import (
-        SUMMARY_CRYPTO_ASSETS,
-        SUMMARY_CRYPTO_LABELS,
-        resolve_summary_crypto_quotes,
-        summary_crypto_subscriptions,
-    )
-
-    st.markdown("#### Cripto · cotações e regime")
-    hub = get_cryptodash_realtime_hub()
-    hub.configure_group("resumo_crypto", summary_crypto_subscriptions())
-    quotes = resolve_summary_crypto_quotes(hub.latest_quotes())
-    if len(quotes) < len(SUMMARY_CRYPTO_ASSETS):
-        try:
-            payload = _fetch_resumo_crypto_rest_cached() or {}
-            quotes = resolve_summary_crypto_quotes(hub.latest_quotes(), payload.get("quotes") or [])
-        except Exception:
-            pass
-
-    cards = []
-    for asset in SUMMARY_CRYPTO_ASSETS:
-        quote = quotes.get(asset) or {}
-        try:
-            price = float(quote.get("price"))
-            change = float(quote.get("change_pct_24h")) if quote.get("change_pct_24h") is not None else None
-            if not math.isfinite(price) or price <= 0:
-                price = None
-        except (TypeError, ValueError, OverflowError):
-            price, change = None, None
-        source = str(quote.get("source") or "Aguardando cotação")
-        age = quote.get("age_seconds")
-        try:
-            age_text = f"{int(float(age))}s" if age is not None else "idade n/d"
-        except (TypeError, ValueError, OverflowError):
-            age_text = "idade n/d"
-        direction = "positive" if change is not None and change >= 0 else "negative" if change is not None else "neutral"
-        price_text = f"US$ {price:,.4f}" if price is not None and price < 1 else f"US$ {price:,.2f}" if price is not None else "—"
-        change_text = f"{change:+.2f}% · 24h" if change is not None else "variação indisponível"
-        live_label = f"AO VIVO · {quote.get('exchange')}" if quote.get("is_realtime") else "FALLBACK · REST" if quote else "CONECTANDO"
-        cards.append(
-            f"<article class='resumo-crypto-tile {direction}'>"
-            f"<div class='resumo-crypto-top'><b>{html.escape(asset)}</b><span>{html.escape(live_label)}</span></div>"
-            f"<div class='resumo-crypto-name'>{html.escape(SUMMARY_CRYPTO_LABELS[asset])}</div>"
-            f"<div class='resumo-crypto-price'>{price_text}</div>"
-            f"<div class='resumo-crypto-change'>{change_text}</div>"
-            f"<div class='resumo-crypto-source'>{html.escape(source)} · {html.escape(age_text)}</div>"
-            "</article>"
-        )
+    st.markdown("#### Regime cripto e dados on-chain")
     st.markdown("""
     <style>
-      .resumo-crypto-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin:8px 0 14px}
-      .resumo-crypto-tile{min-width:0;border:1px solid #263444;border-radius:6px;background:#101720;padding:11px 12px;overflow:hidden}
-      .resumo-crypto-top{display:flex;justify-content:space-between;align-items:center;gap:6px}
-      .resumo-crypto-top b{font-size:.86rem;color:#f8fafc}
-      .resumo-crypto-top span{font-size:.54rem;font-weight:800;color:#6fcfb1;white-space:nowrap}
-      .resumo-crypto-name{color:#91a0b2;font-size:.66rem;margin-top:2px}
-      .resumo-crypto-price{font-size:1.05rem;font-weight:850;color:#f8fafc;margin-top:9px;font-variant-numeric:tabular-nums}
-      .resumo-crypto-change{font-size:.72rem;font-weight:800;margin-top:3px}
-      .resumo-crypto-tile.positive .resumo-crypto-change{color:#20c997}
-      .resumo-crypto-tile.negative .resumo-crypto-change{color:#f05d68}
-      .resumo-crypto-tile.neutral .resumo-crypto-change{color:#94a3b8}
-      .resumo-crypto-source{font-size:.56rem;color:#8190a2;margin-top:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .resumo-crypto-intel{border:1px solid #293748;border-radius:6px;background:#0d131b;padding:13px;margin:8px 0}
       .resumo-crypto-action{font-size:.88rem;font-weight:900;color:#f3c969}
       .resumo-crypto-regime{color:#e6edf5;font-weight:750;margin-top:4px}
       .resumo-crypto-muted{color:#91a0b2;font-size:.72rem;line-height:1.45;margin-top:5px}
-      @media(max-width:900px){.resumo-crypto-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
     </style>
     """, unsafe_allow_html=True)
-    st.markdown(f"<div class='resumo-crypto-grid'>{''.join(cards)}</div>", unsafe_allow_html=True)
-    st.caption("Binance/OKX WebSocket spot priorizados; REST do CryptoDash como fallback. Variação móvel de 24h, sem misturar com fechamento de mercado tradicional.")
-
     onchain_key = "resumo_onchain_payload"
     if st.button("Carregar regime cripto e on-chain do BTC", key="resumo_load_onchain", type="secondary"):
         with st.spinner("Atualizando regime e métricas on-chain..."):
@@ -11263,8 +11297,7 @@ def _render_resumo_executive_summary(global_data, all_quotes, events, now):
         "EURUSD": (("EURUSD=X", "EURUSD", "EUR/USD"), False),
         "AUDJPY": (("AUDJPY=X", "AUDJPY", "AUD/JPY"), False),
         "EWZ": (("EWZ", "EWZ (BRAZIL ETF)"), False),
-        "USDBRL": (("BRL=X", "USDBRL", "USD/BRL", "USDBRL (COMERCIAL)"), False),
-        "6L": (("6L=F", "6L", "6L (REAL CME)"), False),
+        "USDTBRL": (("USDBRL", "USDTBRL", "USDT/BRL", "BRL=X", "USD/BRL", "USDBRL (COMERCIAL)"), False),
         "BTC": (("BTC-USD", "BTC", "BTCUSDT", "BITCOIN"), False),
         "GOLD": (("GC=F", "GOLD", "OURO"), False),
         "BRENT": (("BZ=F", "BRENT OIL", "BRENT"), False),
@@ -11290,9 +11323,11 @@ def _render_resumo_executive_summary(global_data, all_quotes, events, now):
     else:
         rates_read = "yields sem variação comparável"
 
-    ewz, usdb = moves["EWZ"]["change"], moves["USDBRL"]["change"]
-    if ewz is not None and usdb is not None:
-        brazil_read = "EWZ e câmbio alinhados" if (ewz > 0 > usdb or ewz < 0 < usdb) else "EWZ e câmbio divergem"
+    inverse_quote = _resumo_inverse_fx_quote(moves["USDTBRL"]["quote"], symbol="BRLUSD", name="BRL/USD")
+    moves["BRLUSD"] = _resumo_executive_value([inverse_quote] if inverse_quote else [], ("BRLUSD", "BRL/USD"))
+    ewz, brlusd = moves["EWZ"]["change"], moves["BRLUSD"]["change"]
+    if ewz is not None and brlusd is not None:
+        brazil_read = "EWZ e BRL/USD alinhados" if (ewz > 0 and brlusd > 0) or (ewz < 0 and brlusd < 0) else "EWZ e BRL/USD divergem"
     else:
         brazil_read = "cesta Brasil incompleta"
 
@@ -11340,7 +11375,7 @@ def _render_resumo_executive_summary(global_data, all_quotes, events, now):
         ("RISCO GLOBAL", global_read, f"S&P 500 {move_text('SPX')} · BTC {move_text('BTC')}", "neutral"),
         ("TREASURIES EUA", rates_read, f"2Y {move_text('US02Y')} · 10Y {move_text('US10Y')} · 30Y {move_text('US30Y')}", "neutral"),
         ("DÓLAR & FX", f"DXY {move_text('DXY')}", f"EUR/USD {move_text('EURUSD')} · AUD/JPY {move_text('AUDJPY')}", "neutral"),
-        ("BRASIL", brazil_read, f"EWZ {move_text('EWZ')} · USD/BRL {move_text('USDBRL')} · 6L {move_text('6L')}", "neutral"),
+        ("BRASIL", brazil_read, f"EWZ {move_text('EWZ')} · BRL/USD {move_text('BRLUSD')} · USDT/BRL {move_text('USDTBRL')}", "neutral"),
         ("COMMODITIES", f"Ouro {move_text('GOLD')}", f"Brent {move_text('BRENT')} · WTI {move_text('WTI')}", "neutral"),
         ("PRÓXIMO EVENTO", event_name, next_label, "event"),
     ]
@@ -11731,8 +11766,6 @@ def pagina_resumo():
         render_bloomberg_news_feed_fragment(compact=True)
     _render_resumo_calendar_panel(events, today, global_data)
 
-    render_resumo_crypto_panel()
-
     try:
         br_rows = _fetch_resumo_b3_quotes()
     except Exception as exc:
@@ -11740,6 +11773,7 @@ def pagina_resumo():
         st.warning(f"Cesta B3 indisponível nesta atualização: {type(exc).__name__}")
 
     render_resumo_quote_boards(br_rows)
+    render_resumo_crypto_panel()
 
     st.markdown("#### Intraday performance")
     render_terminal_global_asset_performance_chart()
