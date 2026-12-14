@@ -75,6 +75,27 @@ def filter_summary_calendar_events(
     ]
 
 
+def next_important_summary_calendar_events(
+    events: list[dict[str, Any]] | None,
+    today: date,
+    limit: int = 3,
+) -> list[dict[str, Any]]:
+    """Return the next high/medium events chronologically after today."""
+    upcoming = [
+        event for event in (events or [])
+        if isinstance(event, dict)
+        and (_event_date(event) is not None)
+        and _event_date(event) > today
+        and _is_relevant(event)
+    ]
+    upcoming.sort(key=lambda event: (
+        _event_date(event),
+        str(event.get("time") or event.get("Hora") or "99:99"),
+        _impact_tier(event),
+    ))
+    return upcoming[:max(0, int(limit))]
+
+
 def _event_date(event: dict[str, Any]) -> date | None:
     raw = str(event.get("date") or event.get("Date") or event.get("datetime") or "")[:10]
     try:

@@ -11587,6 +11587,7 @@ def _render_resumo_calendar_panel(events, today, global_data):
     from execution.macro_calendar_ai import interpret_event
     from execution.summary_calendar import (
         filter_summary_calendar_events,
+        next_important_summary_calendar_events,
         split_summary_calendar_events,
         summary_calendar_country,
         summary_calendar_impact,
@@ -11662,6 +11663,7 @@ def _render_resumo_calendar_panel(events, today, global_data):
         (event for event in filtered_events if week_start <= event_date(event) <= week_end),
         key=lambda event: (event_date(event), *event_sort_key(event)),
     )
+    next_events = next_important_summary_calendar_events(filtered_events, today, limit=3) if not today_events else []
     source_names = sorted({str(event.get("source")) for event in (events or []) if isinstance(event, dict) and event.get("source")})
     st.markdown("#### Calendário econômico")
     st.caption(f"Hoje e semana · {week_start.strftime('%d/%m')}–{week_end.strftime('%d/%m')} · {', '.join(source_names) or 'fonte não identificada'}")
@@ -11776,14 +11778,20 @@ def _render_resumo_calendar_panel(events, today, global_data):
       .resumo-scenario.up{border-left:2px solid #28c58a}.resumo-scenario.down{border-left:2px solid #f05d68}.resumo-scenario.flat{border-left:2px solid #f4c95d}
     </style>
     """, unsafe_allow_html=True)
-    today_tab, week_tab = st.tabs([f"Hoje · {len(today_events)}", f"Restante da semana · {len(week_events)}"])
+    today_label = f"Hoje · {len(today_events)}" if today_events else f"Próximos importantes · {len(next_events)}"
+    today_tab, week_tab = st.tabs([today_label, f"Restante da semana · {len(week_events)}"])
     with today_tab:
         if today_events:
             for event in today_events:
                 impact = str(event.get("impact") or event.get("importance") or event.get("Impact") or "").strip().upper()
                 render_event(event, interpret=impact in {"HIGH", "ALTO", "MEDIUM", "MÉDIO", "MEDIO"})
+        elif next_events:
+            st.caption("Sem eventos para hoje com estes filtros. Próximos eventos de alto e médio impacto:")
+            for event in next_events:
+                impact = str(event.get("impact") or event.get("importance") or event.get("Impact") or "").strip().upper()
+                render_event(event, day_label=True, interpret=impact in {"HIGH", "ALTO", "MEDIUM", "MÉDIO", "MEDIO"})
         else:
-            st.caption("Nenhum evento listado para hoje.")
+            st.caption("Sem eventos hoje ou próximos eventos importantes com estes filtros.")
     with week_tab:
         if week_events:
             for event in week_events:

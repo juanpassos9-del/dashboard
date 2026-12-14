@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 from execution.summary_calendar import (
     filter_summary_calendar_events,
     find_next_summary_event,
+    next_important_summary_calendar_events,
     split_all_summary_calendar_events,
     split_summary_calendar_events,
     summary_calendar_country,
@@ -107,3 +108,17 @@ def test_calendar_filters_apply_country_and_impact_without_mutating_source():
     assert [event["event"] for event in selected] == ["Payrolls", "Retail Sales"]
     assert summary_calendar_impact(events[1]) == "LOW"
     assert len(events) == 3
+
+
+def test_next_important_calendar_events_are_chronological_and_skip_low_impact():
+    events = [
+        {"date": "2026-12-10", "time": "10:00", "impact": "HIGH", "event": "Terceiro"},
+        {"date": "2026-12-08", "time": "09:00", "impact": "LOW", "event": "Baixo"},
+        {"date": "2026-12-09", "time": "08:30", "impact": "MEDIUM", "event": "Segundo"},
+        {"date": "2026-12-08", "time": "14:00", "impact": "HIGH", "event": "Primeiro tarde"},
+        {"date": "2026-12-08", "time": "08:00", "impact": "MEDIUM", "event": "Primeiro manhã"},
+    ]
+
+    result = next_important_summary_calendar_events(events, date(2026, 12, 7), limit=3)
+
+    assert [event["event"] for event in result] == ["Primeiro manhã", "Primeiro tarde", "Segundo"]
