@@ -11585,7 +11585,12 @@ def _render_resumo_market_sessions(now):
 
 def _render_resumo_calendar_panel(events, today, global_data):
     from execution.macro_calendar_ai import interpret_event
-    from execution.summary_calendar import split_summary_calendar_events
+    from execution.summary_calendar import (
+        filter_summary_calendar_events,
+        split_summary_calendar_events,
+        summary_calendar_country,
+        summary_calendar_impact,
+    )
 
     _, _, week_start, week_end = split_summary_calendar_events(events, today)
 
@@ -11617,14 +11622,50 @@ def _render_resumo_calendar_panel(events, today, global_data):
             str(event.get("event") or event.get("Evento") or event.get("name") or ""),
         )
 
-    today_events = sorted((event for event in valid_events if event_date(event) == today), key=event_sort_key)
+    country_labels = {}
+    for event in valid_events:
+        key, label = summary_calendar_country(event)
+        country_labels[key] = label
+    country_options = sorted(country_labels, key=lambda key: country_labels[key])
+    default_countries = [key for key in ("USD", "BRL") if key in country_labels]
+    impact_labels = {
+        "HIGH": "Alto",
+        "MEDIUM": "Médio",
+        "LOW": "Baixo",
+        "HOLIDAY": "Feriado",
+        "UNKNOWN": "Não informado",
+    }
+    impact_options = [key for key in impact_labels if any(summary_calendar_impact(event) == key for event in valid_events)]
+    filter_country_col, filter_impact_col = st.columns([1.5, 1], gap="medium")
+    with filter_country_col:
+        selected_countries = st.multiselect(
+            "Países / moedas",
+            options=country_options,
+            default=default_countries,
+            format_func=lambda key: country_labels.get(key, key),
+            key="resumo_calendar_countries",
+            placeholder="Todos os países",
+        )
+    with filter_impact_col:
+        selected_impacts = st.multiselect(
+            "Impacto",
+            options=impact_options,
+            default=impact_options,
+            format_func=lambda key: impact_labels[key],
+            key="resumo_calendar_impacts",
+            placeholder="Todos os impactos",
+        )
+
+    filtered_events = filter_summary_calendar_events(valid_events, set(selected_countries), set(selected_impacts))
+    today_events = sorted((event for event in filtered_events if event_date(event) == today), key=event_sort_key)
     week_events = sorted(
-        (event for event in valid_events if week_start <= event_date(event) <= week_end),
+        (event for event in filtered_events if week_start <= event_date(event) <= week_end),
         key=lambda event: (event_date(event), *event_sort_key(event)),
     )
     source_names = sorted({str(event.get("source")) for event in (events or []) if isinstance(event, dict) and event.get("source")})
     st.markdown("#### Calendário econômico")
     st.caption(f"Hoje e semana · {week_start.strftime('%d/%m')}–{week_end.strftime('%d/%m')} · {', '.join(source_names) or 'fonte não identificada'}")
+    st.caption(f"Exibindo {len(filtered_events)} de {len(valid_events)} eventos com os filtros selecionados.")
     st.markdown("""
     <div class="resumo-calendar-legend">
       <span class="high">ALTO · maior potencial de volatilidade</span>
@@ -11648,7 +11689,7 @@ def _render_resumo_calendar_panel(events, today, global_data):
             impact_label, impact_class = "N/D", "unknown"
         event_date = str(event.get("date") or event.get("Date") or "")[:10]
         time_label = str(event.get("time") or event.get("Hora") or "Horário n/d")
-        currency = str(event.get("currency") or event.get("País") or event.get("Pais") or "—")
+        currency = str(event.get("currency") or event.get("País") or event.get("Pais") or event.get("country") or event.get("Country") or "—")
         label = str(event.get("event") or event.get("Evento") or event.get("name") or "Evento macro")
         forecast = str(event.get("forecast") or event.get("projection") or event.get("Projeção") or event.get("Projecao") or "—")
         previous = str(event.get("previous") or event.get("Anterior") or "—")

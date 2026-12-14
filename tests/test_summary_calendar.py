@@ -2,9 +2,12 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from execution.summary_calendar import (
+    filter_summary_calendar_events,
     find_next_summary_event,
     split_all_summary_calendar_events,
     split_summary_calendar_events,
+    summary_calendar_country,
+    summary_calendar_impact,
 )
 
 
@@ -85,3 +88,22 @@ def test_next_event_handles_unknown_time_on_today_as_upcoming():
 
     assert event["event"] == "Leilão"
     assert event_at == now
+
+
+def test_calendar_country_aliases_group_usd_and_brl_by_country():
+    assert summary_calendar_country({"currency": "United States"}) == ("USD", "Estados Unidos · USD")
+    assert summary_calendar_country({"country": "Brasil"}) == ("BRL", "Brasil · BRL")
+
+
+def test_calendar_filters_apply_country_and_impact_without_mutating_source():
+    events = [
+        {"currency": "USD", "impact": "HIGH", "event": "Payrolls"},
+        {"country": "Brazil", "impact": "LOW", "event": "Retail Sales"},
+        {"currency": "EUR", "impact": "MEDIUM", "event": "CPI"},
+    ]
+
+    selected = filter_summary_calendar_events(events, {"USD", "BRL"}, {"HIGH", "LOW"})
+
+    assert [event["event"] for event in selected] == ["Payrolls", "Retail Sales"]
+    assert summary_calendar_impact(events[1]) == "LOW"
+    assert len(events) == 3

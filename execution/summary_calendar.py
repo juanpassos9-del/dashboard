@@ -4,6 +4,75 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
 from typing import Any
+import unicodedata
+
+
+_COUNTRY_ALIASES = {
+    "USD": ("USD", "Estados Unidos · USD"),
+    "US": ("USD", "Estados Unidos · USD"),
+    "USA": ("USD", "Estados Unidos · USD"),
+    "U S": ("USD", "Estados Unidos · USD"),
+    "UNITED STATES": ("USD", "Estados Unidos · USD"),
+    "UNITED STATES DOLLAR": ("USD", "Estados Unidos · USD"),
+    "ESTADOS UNIDOS": ("USD", "Estados Unidos · USD"),
+    "BRL": ("BRL", "Brasil · BRL"),
+    "BRAZIL": ("BRL", "Brasil · BRL"),
+    "BRASIL": ("BRL", "Brasil · BRL"),
+    "EUR": ("EUR", "Zona do Euro · EUR"),
+    "EUROZONE": ("EUR", "Zona do Euro · EUR"),
+    "GBP": ("GBP", "Reino Unido · GBP"),
+    "UK": ("GBP", "Reino Unido · GBP"),
+    "UNITED KINGDOM": ("GBP", "Reino Unido · GBP"),
+    "JPY": ("JPY", "Japão · JPY"),
+    "CAD": ("CAD", "Canadá · CAD"),
+    "AUD": ("AUD", "Austrália · AUD"),
+    "NZD": ("NZD", "Nova Zelândia · NZD"),
+    "CHF": ("CHF", "Suíça · CHF"),
+    "CNY": ("CNY", "China · CNY"),
+}
+
+
+def summary_calendar_country(event: dict[str, Any]) -> tuple[str, str]:
+    """Return a stable country/currency key and a readable label for a calendar row."""
+    raw = str(
+        event.get("currency") or event.get("País") or event.get("Pais")
+        or event.get("country") or event.get("Country") or "N/D"
+    ).strip()
+    normalized = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode().upper()
+    normalized = " ".join(normalized.split())
+    if normalized in _COUNTRY_ALIASES:
+        return _COUNTRY_ALIASES[normalized]
+    code = normalized if normalized else "N/D"
+    return code, raw or "N/D"
+
+
+def summary_calendar_impact(event: dict[str, Any]) -> str:
+    impact = str(event.get("impact") or event.get("importance") or event.get("Impact") or "").strip().casefold()
+    if impact in {"high", "alto"}:
+        return "HIGH"
+    if impact in {"medium", "médio", "medio"}:
+        return "MEDIUM"
+    if impact in {"low", "baixo"}:
+        return "LOW"
+    if impact in {"holiday", "feriado"}:
+        return "HOLIDAY"
+    return "UNKNOWN"
+
+
+def filter_summary_calendar_events(
+    events: list[dict[str, Any]] | None,
+    countries: set[str] | None = None,
+    impacts: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Filter calendar rows for display without mutating the source records."""
+    country_filter = set(countries or ())
+    impact_filter = set(impacts or ())
+    return [
+        event for event in (events or [])
+        if isinstance(event, dict)
+        and (not country_filter or summary_calendar_country(event)[0] in country_filter)
+        and (not impact_filter or summary_calendar_impact(event) in impact_filter)
+    ]
 
 
 def _event_date(event: dict[str, Any]) -> date | None:
