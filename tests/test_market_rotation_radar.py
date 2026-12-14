@@ -1,6 +1,8 @@
 from execution.market_rotation_radar import (
     append_live_samples,
     calculate_radar,
+    market_regime,
+    merge_historical_samples,
     resolve_live_quotes,
 )
 
@@ -29,6 +31,19 @@ def test_sample_buffer_respects_minimum_interval_and_retention():
     assert len(too_soon["AAPL"]) == 1
     assert len(appended["AAPL"]) == 2
     assert appended["AAPL"][-1] == {"ts": 120.0, "price": 11.0}
+
+
+def test_historical_candles_merge_once_and_keep_timestamp_order():
+    initial = {"^GSPC": [{"ts": 200, "price": 101.0}]}
+    candles = {"^GSPC": [(100, 99.0), (200, 101.5), (150, 100.0)]}
+
+    result = merge_historical_samples(initial, candles)
+
+    assert result["^GSPC"] == [
+        {"ts": 100.0, "price": 99.0},
+        {"ts": 150.0, "price": 100.0},
+        {"ts": 200.0, "price": 101.5},
+    ]
 
 
 def test_radar_calculates_relative_strength_and_acceleration_by_class():
@@ -69,3 +84,33 @@ def test_radar_omits_incomplete_history_instead_of_fabricating_zero():
     )
 
     assert result == []
+
+
+def test_equal_prices_are_classified_neutral_not_as_accelerating():
+    now = 10_000.0
+    history = {
+        symbol: [{"ts": now - 900, "price": 100}, {"ts": now - 600, "price": 100},
+                 {"ts": now - 300, "price": 100}, {"ts": now, "price": 100}]
+        for symbol in ("AAPL", "MSFT")
+    }
+
+    result = calculate_radar(history, now=now, window_minutes=15)
+
+    assert len(result) == 2
+    assert {row["quadrant"] for row in result} == {"Neutro / sem confirmação"}
+
+
+def test_market_regime_weights_classes_equally_not_each_asset_equally():
+    points = [
+        {"group": "Ações EUA", "quadrant": "Forte e acelerando"},
+        {"group": "Ações EUA", "quadrant": "Forte e acelerando"},
+        {"group": "Ações EUA", "quadrant": "Forte e acelerando"},
+        {"group": "Ações EUA", "quadrant": "Fraco e desacelerando"},
+        {"group": "Cripto", "quadrant": "Forte e acelerando"},
+        {"group": "Cripto", "quadrant": "Fraco e desacelerando"},
+        {"group": "Treasuries", "quadrant": "Fraco e desacelerando"},
+    ]
+
+    result = market_regime(points)
+
+    assert "Rotação mista" in result

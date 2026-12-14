@@ -11,6 +11,7 @@ from typing import Any
 RADAR_ASSETS: tuple[dict[str, Any], ...] = (
     {"symbol": "^GSPC", "label": "S&P 500", "group": "Índices", "aliases": ("^GSPC", "S&P 500", "SPX")},
     {"symbol": "^IXIC", "label": "Nasdaq", "group": "Índices", "aliases": ("^IXIC", "NASDAQ", "NASDAQ 100")},
+    {"symbol": "EWZ", "label": "EWZ", "group": "Índices", "aliases": ("EWZ", "EWZ (BRAZIL ETF)")},
     *(
         {"symbol": symbol, "label": label, "group": "Ações EUA", "aliases": (symbol, label)}
         for symbol, label in (
@@ -36,6 +37,18 @@ RADAR_ASSETS: tuple[dict[str, Any], ...] = (
         )
     ),
 )
+
+CANDLE_HISTORY_SYMBOLS = {
+    "S&P 500": "^GSPC",
+    "Nasdaq 100": "^IXIC",
+    "Ouro": "GC=F",
+    "Petróleo Brent": "BZ=F",
+    "DXY": "DX-Y.NYB",
+    "Treasury 2Y": "FRED:DGS2",
+    "Treasury 10Y": "^TNX",
+    "Treasury 30Y": "^TYX",
+}
+NEUTRAL_BAND = 0.35
 
 
 def _normal(value: Any) -> str:
@@ -98,6 +111,30 @@ def append_live_samples(
     return updated
 
 
+def merge_historical_samples(
+    history: dict[str, list[dict[str, float]]],
+    samples: dict[str, list[tuple[float, float]]],
+    *,
+    max_points: int = 1200,
+) -> dict[str, list[dict[str, float]]]:
+    """Merge cached candle closes into the session buffer without duplicating them."""
+    updated = {symbol: list(points) for symbol, points in history.items()}
+    for symbol, rows in samples.items():
+        by_timestamp = {float(point["ts"]): float(point["price"]) for point in updated.get(symbol, [])}
+        for timestamp, price in rows:
+            try:
+                timestamp, price = float(timestamp), float(price)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if timestamp > 0 and price > 0:
+                by_timestamp[timestamp] = price
+        updated[symbol] = [
+            {"ts": timestamp, "price": price}
+            for timestamp, price in sorted(by_timestamp.items())[-max_points:]
+        ]
+    return updated
+
+
 def _sample_at(points: list[dict[str, float]], target: float, tolerance: float) -> float | None:
     if not points:
         return None
@@ -125,6 +162,7 @@ def calculate_radar(
     now: float | None = None,
     window_minutes: int = 15,
     sample_tolerance_seconds: int = 90,
+    history_tolerance_seconds: int = 180,
 ) -> list[dict[str, Any]]:
     now = float(now if now is not None else datetime.now(timezone.utc).timestamp())
     half_window = 5 * 60
@@ -133,9 +171,9 @@ def calculate_radar(
     for spec in RADAR_ASSETS:
         points = history.get(spec["symbol"], [])
         current = _sample_at(points, now, sample_tolerance_seconds)
-        full_base = _sample_at(points, now - window_seconds, sample_tolerance_seconds)
-        prior_base = _sample_at(points, now - 2 * half_window, sample_tolerance_seconds)
-        mid_base = _sample_at(points, now - half_window, sample_tolerance_seconds)
+        full_base = _sample_at(points, now - window_seconds, history_tolerance_seconds)
+        prior_base = _sample_at(points, now - 2 * half_window, history_tolerance_seconds)
+        mid_base = _sample_at(points, now - half_window, history_tolerance_seconds)
         if not current or not full_base or not prior_base or not mid_base:
             continue
         if spec.get("kind") == "yield":
@@ -168,10 +206,11 @@ def calculate_radar(
     for row in raw:
         x, y = row["strength_score"], row["acceleration_score"]
         row["quadrant"] = (
-            "Forte e acelerando" if x >= 0 and y >= 0 else
-            "Forte, perdendo impulso" if x >= 0 else
-            "Fraco, melhorando" if y >= 0 else
-            "Fraco e desacelerando"
+            "Forte e acelerando" if x >= NEUTRAL_BAND and y >= NEUTRAL_BAND else
+            "Forte, perdendo impulso" if x >= NEUTRAL_BAND and y <= -NEUTRAL_BAND else
+            "Fraco, melhorando" if x <= -NEUTRAL_BAND and y >= NEUTRAL_BAND else
+            "Fraco e desacelerando" if x <= -NEUTRAL_BAND and y <= -NEUTRAL_BAND else
+            "Neutro / sem confirmação"
         )
     return raw
 
@@ -179,16 +218,35 @@ def calculate_radar(
 def market_regime(points: list[dict[str, Any]]) -> str:
     if not points:
         return "Aguardando histórico intradiário suficiente para comparar os ativos."
-    leaders = sum(point["quadrant"] == "Forte e acelerando" for point in points)
-    laggards = sum(point["quadrant"] == "Fraco e desacelerando" for point in points)
-    improving = sum(point["quadrant"] == "Fraco, melhorando" for point in points)
-    fading = sum(point["quadrant"] == "Forte, perdendo impulso" for point in points)
-    if leaders > laggards and leaders >= max(2, len(points) * 0.25):
-        return "O impulso positivo está se ampliando entre os ativos com dados válidos."
-    if laggards > leaders and laggards >= max(2, len(points) * 0.25):
-        return "A perda de força está disseminada; confirme a leitura por classe e sessão."
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for point in points:
+        grouped[point["group"]].append(point)
+    class_state: dict[str, str] = {}
+    for group, rows in grouped.items():
+        counts = {state: sum(row["quadrant"] == state for row in rows) for state in (
+            "Forte e acelerando", "Forte, perdendo impulso", "Fraco, melhorando", "Fraco e desacelerando"
+        )}
+        if counts["Forte e acelerando"] > counts["Fraco e desacelerando"] and counts["Forte e acelerando"] > counts["Forte, perdendo impulso"]:
+            class_state[group] = "liderança"
+        elif counts["Fraco e desacelerando"] > counts["Forte e acelerando"] and counts["Fraco e desacelerando"] > counts["Fraco, melhorando"]:
+            class_state[group] = "pressão"
+        elif counts["Fraco, melhorando"] > counts["Forte, perdendo impulso"]:
+            class_state[group] = "recuperação"
+        elif counts["Forte, perdendo impulso"] > counts["Fraco, melhorando"]:
+            class_state[group] = "perda de ritmo"
+        else:
+            class_state[group] = "mista"
+
+    counts = {state: sum(value == state for value in class_state.values()) for state in set(class_state.values())}
+    classes = len(class_state)
+    leaders, laggards = counts.get("liderança", 0), counts.get("pressão", 0)
+    improving, fading = counts.get("recuperação", 0), counts.get("perda de ritmo", 0)
+    if leaders > laggards:
+        return f"Liderança relativa predomina em {leaders}/{classes} classes; leitura balanceada por classe."
+    if laggards > leaders:
+        return f"Pressão relativa predomina em {laggards}/{classes} classes; leitura balanceada por classe."
     if improving > fading:
-        return "Há ativos fracos tentando ganhar impulso, mas a força relativa ainda não virou."
+        return f"Recuperação de impulso aparece em mais classes ({improving}/{classes}); força ainda não confirmou."
     if fading > improving:
-        return "Parte dos líderes perde aceleração; observe se a rotação se espalha."
-    return "Rotação mista, sem predominância clara entre força e aceleração."
+        return f"Perda de ritmo aparece em mais classes ({fading}/{classes}); observe possível rotação."
+    return f"Rotação mista: liderança {leaders}, pressão {laggards}, recuperação {improving}, perda de ritmo {fading} em {classes} classes."

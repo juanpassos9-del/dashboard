@@ -11804,13 +11804,14 @@ def _render_resumo_calendar_panel(events, today, global_data):
 @st.fragment(run_every=30)
 def render_resumo_market_rotation_radar():
     import plotly.graph_objects as go
-    from statistics import median
 
     from execution.market_rotation_radar import (
+        CANDLE_HISTORY_SYMBOLS,
         RADAR_ASSETS,
         append_live_samples,
         calculate_radar,
         market_regime,
+        merge_historical_samples,
         resolve_live_quotes,
     )
     from execution.cryptodash import BINGX_FX_INSTRUMENTS
@@ -11844,18 +11845,42 @@ def render_resumo_market_rotation_radar():
         pass
 
     live_quotes = resolve_live_quotes(global_data, crypto)
+    candle_samples = {}
+    try:
+        candles_payload = get_terminal_global_asset_performance_data() or {}
+        candles = candles_payload.get("candles")
+        if candles is not None and not candles.empty:
+            for label, symbol in CANDLE_HISTORY_SYMBOLS.items():
+                if label not in candles.columns:
+                    continue
+                series = pd.to_numeric(candles[label], errors="coerce").dropna()
+                rows = []
+                for stamp, price in series.items():
+                    stamp = pd.Timestamp(stamp)
+                    stamp = stamp.tz_localize("UTC") if stamp.tzinfo is None else stamp.tz_convert("UTC")
+                    rows.append((stamp.timestamp(), float(price)))
+                if rows:
+                    candle_samples[symbol] = rows
+    except Exception:
+        candle_samples = {}
+
     sampled_at = time.time()
-    history = append_live_samples(
+    history = merge_historical_samples(
         st.session_state.get("resumo_rotation_history", {}),
+        candle_samples,
+        max_points=1200,
+    )
+    history = append_live_samples(
+        history,
         live_quotes,
         now=sampled_at,
         min_interval_seconds=30,
-        max_points=720,
+        max_points=1200,
     )
     st.session_state["resumo_rotation_history"] = history
 
     st.markdown("### Market Rotation Radar")
-    st.caption("Força relativa e aceleração intrassessão · dados ao vivo do motor · métricas comparadas dentro de cada classe")
+    st.caption("Rotação intrassessão · força e aceleração relativas à própria classe · candles de 5 min nos macroativos e WebSocket nos pontos atuais")
     control_col, coverage_col = st.columns([0.42, 0.58], vertical_alignment="bottom")
     with control_col:
         window_minutes = st.selectbox(
@@ -11876,17 +11901,15 @@ def render_resumo_market_rotation_radar():
         (max(0, int((sampled_at - points[0]["ts"]) // 60)) for points in history.values() if points),
         default=0,
     )
+    candle_count = len(candle_samples)
     st.caption(
-        f"{history_ready}/{len(RADAR_ASSETS)} ativos com histórico de {window_minutes} min · "
-        f"{valid_live} cotações WebSocket frescas · histórico intrassessão desta sessão do navegador"
+        f"{history_ready}/{len(RADAR_ASSETS)} ativos válidos na janela · {valid_live} ticks WebSocket frescos · "
+        f"histórico de candles disponível para {candle_count} macroativos"
     )
 
     filtered = [point for point in radar if selected_class == "Todas" or point["group"] == selected_class]
     if not filtered:
-        st.info(
-            f"Aquecendo o histórico para o radar ({warmup} min coletados; janela selecionada de {window_minutes} min). "
-            "Os primeiros pontos aparecem quando houver observações suficientes nos intervalos comparados."
-        )
+        st.info(f"Histórico insuficiente para esta janela. A sessão acumula {warmup} min; selecione uma janela menor ou aguarde novas amostras.")
         st.caption(
             "Ações B3 com apenas fechamento diário e cotações sem WebSocket fresco ficam fora do cálculo; "
             "isso evita interpretar dados parados como ausência de movimento."
@@ -11904,6 +11927,21 @@ def render_resumo_market_rotation_radar():
     left, right = st.columns([1.55, 0.85], gap="medium")
     with left:
         fig = go.Figure()
+        labels_to_show = set()
+        if len(filtered) <= 14:
+            labels_to_show = {point["symbol"] for point in filtered}
+        else:
+            by_group = {}
+            for point in filtered:
+                by_group.setdefault(point["group"], []).append(point)
+            for rows in by_group.values():
+                active = [row for row in rows if row["quadrant"] != "Neutro / sem confirmação"]
+                if active:
+                    labels_to_show.update((
+                        max(active, key=lambda row: row["strength_score"])["symbol"],
+                        min(active, key=lambda row: row["strength_score"])["symbol"],
+                        max(active, key=lambda row: row["acceleration_score"])["symbol"],
+                    ))
         for group in dict.fromkeys(point["group"] for point in filtered):
             rows = [point for point in filtered if point["group"] == group]
             custom = [
@@ -11912,15 +11950,16 @@ def render_resumo_market_rotation_radar():
                     f"{point['strength_raw']:+.2f} {point['unit']}",
                     f"{point['acceleration_raw']:+.2f} {point['unit']}",
                     point["quadrant"], str(point.get("source") or "WebSocket"),
+                    f"{float(point.get('age_seconds') or 0):.0f}s", str(point.get("market_type") or "referência de mercado"),
                 ]
                 for point in rows
             ]
             fig.add_trace(go.Scatter(
                 x=[point["strength_score"] for point in rows],
                 y=[point["acceleration_score"] for point in rows],
-                mode="markers+text",
+                mode="markers+text" if labels_to_show else "markers",
                 name=group,
-                text=[point["label"] for point in rows],
+                text=[point["label"] if point["symbol"] in labels_to_show else "" for point in rows],
                 textposition="top center",
                 textfont={"size": 10, "color": class_colors[group]},
                 marker={"size": 10, "color": class_colors[group], "line": {"width": 1, "color": "#0b1118"}},
@@ -11928,9 +11967,21 @@ def render_resumo_market_rotation_radar():
                 hovertemplate=(
                     "<b>%{customdata[0]}</b> · %{customdata[1]}<br>"
                     "Força relativa: %{customdata[2]}<br>Aceleração relativa: %{customdata[3]}<br>"
-                    "%{customdata[4]}<br>Fonte: %{customdata[5]}<extra></extra>"
+                    "%{customdata[4]}<br>Fonte: %{customdata[5]} · idade %{customdata[6]}<br>"
+                    "Instrumento: %{customdata[7]}<extra></extra>"
                 ),
             ))
+        quadrant_labels = [
+            (2.35, 2.95, "LÍDERES · ACELERANDO"), (-2.35, 2.95, "FRACOS · RECUPERANDO"),
+            (-2.35, -2.95, "PRESSÃO · DESACELERANDO"), (2.35, -2.95, "LÍDERES · PERDENDO RITMO"),
+            (0, 0, "NEUTRO"),
+        ]
+        for x, y, label in quadrant_labels:
+            fig.add_annotation(
+                x=x, y=y, text=label, showarrow=False,
+                font={"size": 8, "color": "#718096"},
+                bgcolor="rgba(8,13,19,.72)", borderpad=2,
+            )
         shapes = [
             {"type": "rect", "xref": "x", "yref": "y", "x0": 0, "x1": 3.3, "y0": 0, "y1": 3.3, "fillcolor": "rgba(20,184,140,.055)", "line": {"width": 0}, "layer": "below"},
             {"type": "rect", "xref": "x", "yref": "y", "x0": -3.3, "x1": 0, "y0": 0, "y1": 3.3, "fillcolor": "rgba(76,201,240,.045)", "line": {"width": 0}, "layer": "below"},
@@ -11948,17 +11999,17 @@ def render_resumo_market_rotation_radar():
         )
         fig.add_hline(y=0, line={"color": "#9aa8b8", "width": 1, "dash": "dash"})
         fig.add_vline(x=0, line={"color": "#9aa8b8", "width": 1, "dash": "dash"})
-        fig.update_xaxes(range=[-3.3, 3.3], title="Força relativa →", zeroline=False, gridcolor="#202c38")
-        fig.update_yaxes(range=[-3.3, 3.3], title="Aceleração relativa →", zeroline=False, gridcolor="#202c38", scaleanchor="x", scaleratio=1)
+        fig.update_xaxes(range=[-3.3, 3.3], title="Força relativa à classe · fraca ← → forte", zeroline=False, gridcolor="#202c38")
+        fig.update_yaxes(range=[-3.3, 3.3], title="Aceleração relativa · desacelerando ← → acelerando", zeroline=False, gridcolor="#202c38", scaleanchor="x", scaleratio=1)
         st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False}, key="resumo_market_rotation_chart")
-        st.caption("Escores robustos em desvios da própria classe. Yield é medido em bps antes da normalização; demais ativos em %. ")
+        st.caption("Zona central é neutra (±0,35 desvios). Escores robustos calculados dentro da classe; yields são medidos em bps antes da normalização.")
 
     with right:
         st.markdown("#### Leitura da rotação")
         st.markdown(f"**{html.escape(market_regime(filtered))}**")
         quadrant_order = (
             "Forte e acelerando", "Forte, perdendo impulso",
-            "Fraco, melhorando", "Fraco e desacelerando",
+            "Fraco, melhorando", "Fraco e desacelerando", "Neutro / sem confirmação",
         )
         for quadrant in quadrant_order:
             rows = sorted(
@@ -11969,16 +12020,20 @@ def render_resumo_market_rotation_radar():
             if rows:
                 names = " · ".join(f"{row['label']} ({row['group']})" for row in rows)
                 st.markdown(f"**{quadrant}**  \n{html.escape(names)}")
-        group_strength = {}
+        group_points = {}
         for point in filtered:
-            group_strength.setdefault(point["group"], []).append(point["strength_raw"])
-        group_medians = {group: float(median(values)) for group, values in group_strength.items() if values}
-        if len(group_medians) >= 2:
-            strongest = max(group_medians, key=group_medians.get)
-            weakest = min(group_medians, key=group_medians.get)
+            group_points.setdefault(point["group"], []).append(point)
+        group_spreads = {
+            group: max(row["strength_score"] for row in rows) - min(row["strength_score"] for row in rows)
+            for group, rows in group_points.items() if len(rows) >= 2
+        }
+        if group_spreads:
+            widest = max(group_spreads, key=group_spreads.get)
+            leader = max(group_points[widest], key=lambda row: row["strength_score"])
+            laggard = min(group_points[widest], key=lambda row: row["strength_score"])
             st.markdown(
-                f"**Dispersão entre classes**  \n{html.escape(strongest)} lidera; "
-                f"{html.escape(weakest)} fica atrás na janela."
+                f"**Maior dispersão intraclasse**  \n{html.escape(widest)}: "
+                f"{html.escape(leader['label'])} à frente de {html.escape(laggard['label'])}."
             )
         st.caption("Radar descritivo de rotação, não sinal de compra/venda. Instrumentos sintéticos e sessões diferentes limitam comparações.")
 
@@ -11986,7 +12041,7 @@ def render_resumo_market_rotation_radar():
         missing = [spec["label"] for spec in RADAR_ASSETS if spec["symbol"] not in live_quotes]
         st.write(f"Janela de força: {window_minutes} min. Aceleração: retorno dos últimos 5 min menos o bloco de 5 min anterior.")
         st.write(f"São usados somente ticks WebSocket frescos (até 90 s). Amostras na sessão atual: {len(live_quotes)} ativos no último ciclo.")
-        st.write("Eixos centralizados e normalizados por classe; retornos extremos são limitados para reduzir o efeito de outliers.")
+        st.write("Eixos centralizados e normalizados por classe; a faixa neutra evita classificar ruído como liderança ou pressão.")
         if missing:
             st.write("Sem WebSocket fresco neste ciclo: " + ", ".join(missing) + ".")
         st.write("Ações B3 com apenas fechamento diário não entram no radar intradiário até haver candles ao vivo comparáveis.")
