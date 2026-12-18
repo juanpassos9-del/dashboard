@@ -16274,50 +16274,89 @@ def pagina_correlacao():
     # Legenda customizada com cores sugeridas para o usuário ajustar no widget
     st.info("💡 Dica: Nos gráficos abaixo, você pode clicar em cada ativo na legenda (canto superior esquerdo) para ajustar a cor e a espessura da linha para melhor visibilidade.")
 
-    # Widget 1: Correlação Macro Tradicional
-    st.markdown("#### 📊 Correlação Macro (USA500, Petróleo, VIX BlackBull, DXY, US10Y, US30Y OTCB)")
-    tv_html = f"""
-    <div class="tradingview-widget-container" style="height: {c_height}px; width: 100%;">
-      <div id="tradingview_unified_v2" style="height: 100%; width: 100%;"></div>
-      <script type="text/javascript" src="https://s3.tradingview.com/tv.js"></script>
-      <script type="text/javascript">
-      new TradingView.widget(
-      {{
-        "autosize": true,
-        "symbol": "USA500",
-        "interval": "{interval}",
-        "timezone": "America/Sao_Paulo",
-        "theme": "{theme}",
-        "style": "2",
-        "locale": "br",
-        "toolbar_bg": "#f1f3f6",
-        "enable_publishing": false,
-        "hide_top_toolbar": false,
-        "hide_side_toolbar": true,
-        "allow_symbol_change": true,
-        "save_image": true,
-        "details": false,
-        "hotlist": false,
-        "calendar": false,
-        "hide_volume": true,
-        "container_id": "tradingview_unified_v2",
-        "overrides": {{
-            "mainSeriesProperties.lineStyle.color": "#FF00FF",
-            "mainSeriesProperties.lineStyle.linewidth": 3
-        }},
-        "studies": [
-          {{ "id": "Overlay@tv-basicstudies", "inputs": {{ "symbol": "TVC:UKOIL" }}, "plots": {{ "Plot": {{ "color": "#006400" }} }} }},
-          {{ "id": "Overlay@tv-basicstudies", "inputs": {{ "symbol": "BLACKBULL:VIX" }}, "plots": {{ "Plot": {{ "color": "#EF4444" }} }} }},
-          {{ "id": "Overlay@tv-basicstudies", "inputs": {{ "symbol": "CAPITALCOM:DXY" }}, "plots": {{ "Plot": {{ "color": "#A78BFA" }} }} }},
-          {{ "id": "Overlay@tv-basicstudies", "inputs": {{ "symbol": "OTCB:US10Y" }}, "plots": {{ "Plot": {{ "color": "#FF9800" }} }} }},
-          {{ "id": "Overlay@tv-basicstudies", "inputs": {{ "symbol": "OTCB:US30Y" }}, "plots": {{ "Plot": {{ "color": "#00BFFF" }} }} }}
-        ]
-      }}
-      );
-      </script>
-    </div>
-    """
-    components.html(tv_html, height=c_height + 20)
+    macro_col, commodities_col = st.columns(2)
+    with macro_col:
+        st.markdown("#### 📊 Correlação Macro (USA500, VIX, DXY, US10Y, US30Y)")
+        macro_height = max(400, int(c_height * 0.75))
+        tv_html = f"""
+        <div class="tradingview-widget-container" style="height: {macro_height}px; width: 100%;">
+          <div id="tradingview_unified_v2" style="height: 100%; width: 100%;"></div>
+          <script type="text/javascript" src="https://s3.tradingview.com/tv.js"></script>
+          <script type="text/javascript">
+          new TradingView.widget(
+          {{
+            "autosize": true,
+            "symbol": "USA500",
+            "interval": "{interval}",
+            "timezone": "America/Sao_Paulo",
+            "theme": "{theme}",
+            "style": "2",
+            "locale": "br",
+            "toolbar_bg": "#f1f3f6",
+            "enable_publishing": false,
+            "hide_top_toolbar": false,
+            "hide_side_toolbar": true,
+            "allow_symbol_change": true,
+            "save_image": true,
+            "details": false,
+            "hotlist": false,
+            "calendar": false,
+            "hide_volume": true,
+            "container_id": "tradingview_unified_v2",
+            "overrides": {{
+                "mainSeriesProperties.lineStyle.color": "#FF00FF",
+                "mainSeriesProperties.lineStyle.linewidth": 3
+            }},
+            "studies": [
+              {{ "id": "Overlay@tv-basicstudies", "inputs": {{ "symbol": "BLACKBULL:VIX" }}, "plots": {{ "Plot": {{ "color": "#EF4444" }} }} }},
+              {{ "id": "Overlay@tv-basicstudies", "inputs": {{ "symbol": "CAPITALCOM:DXY" }}, "plots": {{ "Plot": {{ "color": "#A78BFA" }} }} }},
+              {{ "id": "Overlay@tv-basicstudies", "inputs": {{ "symbol": "OTCB:US10Y" }}, "plots": {{ "Plot": {{ "color": "#FF9800" }} }} }},
+              {{ "id": "Overlay@tv-basicstudies", "inputs": {{ "symbol": "OTCB:US30Y" }}, "plots": {{ "Plot": {{ "color": "#00BFFF" }} }} }}
+            ]
+          }}
+          );
+          </script>
+        </div>
+        """
+        components.html(tv_html, height=macro_height + 20)
+
+    with commodities_col:
+        st.markdown("#### 🪙 Commodities (Gold, Silver, UKOIL)")
+        commodities_html = f"""
+        <div class="tradingview-widget-container" style="height: {macro_height}px; width: 100%;">
+          <div id="tradingview_commodities_v2" style="height: 100%; width: 100%;"></div>
+          <script type="text/javascript" src="https://s3.tradingview.com/tv.js"></script>
+          <script type="text/javascript">
+          new TradingView.widget(
+          {{
+            "autosize": true,
+            "symbol": "TVC:GOLD",
+            "interval": "{interval}",
+            "timezone": "America/Sao_Paulo",
+            "theme": "{theme}",
+            "style": "2",
+            "locale": "br",
+            "toolbar_bg": "#f1f3f6",
+            "enable_publishing": false,
+            "hide_top_toolbar": false,
+            "hide_side_toolbar": true,
+            "allow_symbol_change": true,
+            "save_image": true,
+            "details": false,
+            "hotlist": false,
+            "calendar": false,
+            "hide_volume": true,
+            "container_id": "tradingview_commodities_v2",
+            "studies": [
+              {{ "id": "Overlay@tv-basicstudies", "inputs": {{ "symbol": "TVC:SILVER" }}, "plots": {{ "Plot": {{ "color": "#C0C0C0" }} }} }},
+              {{ "id": "Overlay@tv-basicstudies", "inputs": {{ "symbol": "TVC:UKOIL" }}, "plots": {{ "Plot": {{ "color": "#006400" }} }} }}
+            ]
+          }}
+          );
+          </script>
+        </div>
+        """
+        components.html(commodities_html, height=macro_height + 20)
 
     # Widget 2: Comparativo de Moedas vs DXY
     st.markdown("---")
