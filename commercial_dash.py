@@ -10770,6 +10770,12 @@ RESUMO_FOCUS_ASSETS = (
     {"key": "WTI", "label": "Petróleo WTI", "kind": "price", "aliases": ("CL=F", "WTI OIL", "WTI")},
 )
 from execution.summary_crypto_quotes import SUMMARY_CRYPTO_ASSETS, SUMMARY_CRYPTO_LABELS
+from execution.summary_fx_quotes import (
+    SUMMARY_FX_ASSETS,
+    SUMMARY_FX_LABELS,
+    resolve_summary_fx_quotes,
+    summary_fx_subscriptions,
+)
 from execution.summary_tech_quotes import (
     SUMMARY_TECH_ASSETS,
     SUMMARY_TECH_LABELS,
@@ -10778,7 +10784,11 @@ from execution.summary_tech_quotes import (
 )
 
 RESUMO_CRYPTO_KEYS = tuple(SUMMARY_CRYPTO_ASSETS)
+RESUMO_FX_KEYS = tuple(SUMMARY_FX_ASSETS)
 RESUMO_TECH_KEYS = tuple(SUMMARY_TECH_ASSETS)
+RESUMO_FOCUS_ASSETS += (
+    {"key": "VIX", "label": "VIX", "kind": "price", "aliases": ("^VIX", "VIX")},
+)
 RESUMO_FOCUS_ASSETS += tuple(
     {"key": asset, "label": SUMMARY_CRYPTO_LABELS[asset], "kind": "crypto", "aliases": (asset,)}
     for asset in RESUMO_CRYPTO_KEYS
@@ -10786,6 +10796,10 @@ RESUMO_FOCUS_ASSETS += tuple(
 RESUMO_FOCUS_ASSETS += tuple(
     {"key": asset, "label": SUMMARY_TECH_LABELS[asset], "kind": "price", "aliases": (asset,)}
     for asset in RESUMO_TECH_KEYS
+)
+RESUMO_FOCUS_ASSETS += tuple(
+    {"key": asset, "label": SUMMARY_FX_LABELS[asset], "kind": "price", "aliases": (asset,)}
+    for asset in RESUMO_FX_KEYS
 )
 
 
@@ -10886,6 +10900,7 @@ def _resumo_focus_snapshot():
         "BingX": [{"asset": "AUDJPY", "instrument": audjpy_instrument, "market_type": "Perpétuo"}],
     })
     hub.configure_group("resumo_crypto", summary_crypto_subscriptions())
+    hub.configure_group("resumo_fx", summary_fx_subscriptions())
     hub.configure_group("resumo_tech_stocks", summary_tech_subscriptions())
     global_data = get_global_markets_data() or {}
     categories = global_data.get("categories", global_data) if isinstance(global_data, dict) else {}
@@ -10954,6 +10969,10 @@ def _resumo_focus_snapshot():
     tech_quotes = resolve_summary_tech_quotes(latest)
     for asset in RESUMO_TECH_KEYS:
         resolved[asset] = tech_quotes.get(asset) or {}
+    fx_quotes = resolve_summary_fx_quotes(latest)
+    for asset in RESUMO_FX_KEYS:
+        resolved[asset] = fx_quotes.get(asset) or {}
+    resolved["VIX"] = {}
     return resolved, global_data
 
 
@@ -11168,7 +11187,9 @@ def render_resumo_daily_analysis():
                 ("Juros EUA", ("US02Y", "US10Y", "US30Y")),
                 ("Dólar e FX", ("DXY", "EURUSD", "AUDJPY")),
                 ("Ações EUA", ("SPX",)),
+                ("Volatilidade", ("VIX",)),
                 ("Tecnologia · Hyperliquid 24h", RESUMO_TECH_KEYS),
+                ("FX · BingX 24h", RESUMO_FX_KEYS),
                 ("Brasil e real", ("EWZ", "BRLUSD", "USDTBRL")),
                 ("Cripto · base móvel 24h", RESUMO_CRYPTO_KEYS),
                 ("Commodities", ("GOLD", "BRENT", "WTI")),
@@ -11189,12 +11210,12 @@ def render_resumo_daily_analysis():
 
     with cross_col:
         st.markdown("### Leitura cruzada")
-        st.caption("Cripto e a cesta de ações usam a referência diária da exchange (24h); demais classes usam o fechamento disponível. Os contratos Hyperliquid são proxies sintéticos, não ações à vista.")
+        st.caption("Cripto, FX e a cesta de ações usam a referência diária da exchange (24h); demais classes usam o fechamento disponível. Os contratos perpétuos são proxies sintéticos. O VIX índice não tem feed WebSocket ativo no momento; UVIX não é equivalente ao VIX.")
         fig = make_subplots(
-            rows=4, cols=1, shared_xaxes=False, vertical_spacing=0.10,
-            subplot_titles=("Mercados tradicionais · variação %", "Cripto · variação móvel 24h", "Tecnologia · Hyperliquid · variação 24h", "Treasuries · variação em bps"),
+            rows=5, cols=1, shared_xaxes=False, vertical_spacing=0.09,
+            subplot_titles=("Mercados tradicionais · variação %", "Cripto · variação móvel 24h", "USD/JPY · BingX · variação 24h", "Tecnologia · Hyperliquid · variação 24h", "Treasuries · variação em bps"),
         )
-        price_keys = ("SPX", "DXY", "EURUSD", "AUDJPY", "EWZ", "BRLUSD", "USDTBRL", "GOLD", "BRENT", "WTI")
+        price_keys = ("SPX", "DXY", "EURUSD", "AUDJPY", "USDJPY", "EWZ", "BRLUSD", "USDTBRL", "GOLD", "BRENT", "WTI", "VIX")
         yield_keys = ("US02Y", "US10Y", "US30Y")
         bar_colors = {"positive": "#20C997", "negative": "#F05D68", "neutral": "#8B98A8"}
 
@@ -11234,23 +11255,26 @@ def render_resumo_daily_analysis():
 
         add_move_bars(price_keys, 1)
         add_move_bars(RESUMO_CRYPTO_KEYS, 2)
-        add_move_bars(RESUMO_TECH_KEYS, 3)
-        add_move_bars(yield_keys, 4, yield_axis=True)
-        for row in (1, 2, 3, 4):
+        add_move_bars(RESUMO_FX_KEYS, 3)
+        add_move_bars(RESUMO_TECH_KEYS, 4)
+        add_move_bars(yield_keys, 5, yield_axis=True)
+        for row in (1, 2, 3, 4, 5):
             fig.add_vline(x=0, line_color="#64748B", line_dash="dot", line_width=1, row=row, col=1)
         fig.update_layout(
-            template="plotly_dark", height=850, margin={"l": 8, "r": 34, "t": 48, "b": 8},
+            template="plotly_dark", height=980, margin={"l": 8, "r": 34, "t": 48, "b": 8},
             paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="#0d1219",
             bargap=0.34, showlegend=False, hoverlabel={"bgcolor": "#111923", "font_size": 12},
         )
         fig.update_xaxes(showgrid=True, gridcolor="#26313e", zeroline=False, row=1, col=1, title_text="Variação (%)")
         fig.update_xaxes(showgrid=True, gridcolor="#26313e", zeroline=False, row=2, col=1, title_text="Variação 24h (%)")
         fig.update_xaxes(showgrid=True, gridcolor="#26313e", zeroline=False, row=3, col=1, title_text="Variação 24h (%)")
-        fig.update_xaxes(showgrid=True, gridcolor="#26313e", zeroline=False, row=4, col=1, title_text="Pontos-base")
+        fig.update_xaxes(showgrid=True, gridcolor="#26313e", zeroline=False, row=4, col=1, title_text="Variação 24h (%)")
+        fig.update_xaxes(showgrid=True, gridcolor="#26313e", zeroline=False, row=5, col=1, title_text="Pontos-base")
         fig.update_yaxes(showgrid=False, autorange="reversed", row=1, col=1)
         fig.update_yaxes(showgrid=False, autorange="reversed", row=2, col=1)
         fig.update_yaxes(showgrid=False, autorange="reversed", row=3, col=1)
         fig.update_yaxes(showgrid=False, autorange="reversed", row=4, col=1)
+        fig.update_yaxes(showgrid=False, autorange="reversed", row=5, col=1)
         fig.update_annotations(font={"size": 12, "color": "#C7D2E0"})
         if fig.data:
             st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False}, key="resumo_cross_asset_histogram")
