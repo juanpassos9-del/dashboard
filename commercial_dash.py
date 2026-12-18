@@ -10977,14 +10977,151 @@ def _resumo_focus_snapshot():
     return resolved, global_data
 
 
+def _render_resumo_day_calendar_brief(events, today, now, global_data):
+    from execution.macro_calendar_ai import interpret_event
+    from execution.summary_calendar import (
+        summary_calendar_country,
+        summary_calendar_has_actual,
+        summary_calendar_impact,
+        summary_day_calendar_brief,
+    )
+
+    rows, counts = summary_day_calendar_brief(events, today, now)
+    st.markdown("#### Agenda econômica · hoje")
+    st.caption(
+        f"{counts['past']} divulgado(s)/passado(s) · {counts['upcoming']} próximo(s) · "
+        "eventos de impacto alto e médio. Cenários são condicionais, não previsões."
+    )
+    if not rows:
+        st.caption("Nenhum evento de alto ou médio impacto listado para hoje.")
+        return
+
+    def field(event, *keys, default="—"):
+        for key in keys:
+            value = event.get(key)
+            if value is not None and str(value).strip() not in {"", "---", "—", "-", "None"}:
+                return str(value).strip()
+        return default
+
+    def ascii_text(value):
+        return unicodedata.normalize("NFKD", str(value or "")).encode("ascii", "ignore").decode().casefold()
+
+    def directional_label(value, *, lower_is_up=False):
+        text = ascii_text(value)
+        up_terms = ("risk-on", "pressao de alta", "tende a subir", "suporte", "hawkish")
+        down_terms = ("risk-off", "alivio", "tende a cair", "pressao de baixa", "dovish")
+        if any(term in text for term in up_terms):
+            return ("↓ possível" if lower_is_up else "↑ possível"), "down" if lower_is_up else "up"
+        if any(term in text for term in down_terms):
+            return ("↑ possível" if lower_is_up else "↓ possível"), "up" if lower_is_up else "down"
+        return "misto / incerto", "flat"
+
+    def scenario_chips(reading):
+        impacts = reading.get("asset_impacts") or {}
+        if not impacts:
+            return ""
+        rates_value = impacts.get("Juros", "")
+        dxy_value = impacts.get("DXY", "")
+        gold_basis = ascii_text(" ".join((reading.get("macro_shock", ""), dxy_value, rates_value)))
+        if any(term in gold_basis for term in ("desinflacionario", "dovish", "alivio", "queda")):
+            gold = ("↑ possível", "up")
+        elif any(term in gold_basis for term in ("inflacionario", "hawkish", "subir", "pressao de alta")):
+            gold = ("↓ possível", "down")
+        else:
+            gold = ("misto / incerto", "flat")
+        scenarios = (
+            ("DXY", directional_label(dxy_value)),
+            ("Treasuries · yields", directional_label(rates_value)),
+            ("Ouro", gold),
+            ("S&P 500", directional_label(impacts.get("S&P 500"))),
+        )
+        return "<div class='resumo-day-cal-scenarios'>" + "".join(
+            f"<span class='{tone}'><b>{html.escape(name)}</b> {html.escape(label)}</span>"
+            for name, (label, tone) in scenarios
+        ) + "</div>"
+
+    cards = []
+    for row in rows:
+        event = row["event"]
+        actual_exists = summary_calendar_has_actual(event)
+        actual = field(event, "actual", "Atual", "realizado")
+        forecast = field(event, "forecast", "consensus", "consenso", "projection", "Projeção", "Projecao")
+        previous = field(event, "previous", "Anterior")
+        label = field(event, "event", "Evento", "name", "title", default="Evento macro")
+        currency, _ = summary_calendar_country(event)
+        impact = summary_calendar_impact(event)
+        impact_label = "ALTO" if impact == "HIGH" else "MÉDIO"
+        time_label = row["event_at"].strftime("%H:%M") if row["event_at"] else "horário n/d"
+        status_class = "released" if actual_exists else "upcoming" if row["phase"] == "upcoming" else "pending"
+
+        if actual_exists:
+            try:
+                reading = interpret_event(event, global_data=global_data)
+            except Exception:
+                reading = {}
+            surprise = str(reading.get("surprise_label") or "comparação indisponível")
+            if forecast != "—":
+                result_text = f"Surpresa vs consenso: {surprise} · atual {actual} / consenso {forecast}"
+            elif previous != "—":
+                result_text = f"Resultado vs anterior: {surprise} · atual {actual} / anterior {previous}; consenso n/d"
+            else:
+                result_text = f"Atual {actual} · sem consenso/anterior para medir surpresa"
+            scenario_title = "IMPACTO ESTIMADO · CONDICIONAL"
+            chips = scenario_chips(reading)
+        elif row["phase"] == "upcoming":
+            result_text = f"Em breve · consenso {forecast} · anterior {previous} · surpresa só após divulgação do Atual"
+            try:
+                reading = interpret_event(event, global_data=global_data) if forecast != "—" and previous != "—" else {}
+            except Exception:
+                reading = {}
+            scenario_title = "VIÉS DO CONSENSO VS. ANTERIOR · NÃO É PREVISÃO"
+            chips = scenario_chips(reading)
+        else:
+            result_text = f"Horário passou, mas o realizado não chegou ao feed · surpresa n/d · consenso {forecast}"
+            scenario_title, chips = "", ""
+
+        scenario_html = (
+            f"<small class='resumo-day-cal-scenario-title'>{html.escape(scenario_title)}</small>{chips}"
+            if chips and scenario_title else ""
+        )
+        cards.append(
+            "<article class='resumo-day-cal-event'>"
+            f"<div class='resumo-day-cal-meta'><span class='resumo-day-cal-state {status_class}'>{html.escape(row['state'])}</span>"
+            f"<span>{html.escape(time_label)} · {html.escape(currency)} · {impact_label}</span></div>"
+            f"<b>{html.escape(label)}</b><small class='resumo-day-cal-result'>{html.escape(result_text)}</small>"
+            f"{scenario_html}</article>"
+        )
+
+    hidden = counts["hidden"]
+    st.markdown("""
+    <style>
+      .resumo-day-cal-event{padding:6px 0;border-bottom:1px solid #202b38}
+      .resumo-day-cal-meta{display:flex;justify-content:space-between;align-items:center;gap:6px;color:#8796a8;font-size:.52rem}
+      .resumo-day-cal-state{font-size:.49rem;font-weight:850}
+      .resumo-day-cal-state.released{color:#48c9a0}.resumo-day-cal-state.upcoming{color:#58b9df}.resumo-day-cal-state.pending{color:#f0bd58}
+      .resumo-day-cal-event>b{display:block;color:#e8eef5;font-size:.64rem;line-height:1.25;margin-top:2px}
+      .resumo-day-cal-result{display:block;color:#aab6c4;font-size:.53rem;line-height:1.3;margin-top:2px}
+      .resumo-day-cal-scenario-title{display:block;color:#8190a2;font-size:.46rem;font-weight:800;margin-top:4px}
+      .resumo-day-cal-scenarios{display:flex;flex-wrap:wrap;gap:4px;margin-top:3px}
+      .resumo-day-cal-scenarios span{font-size:.48rem;color:#bac5d1;background:#141c25;padding:2px 4px;border-left:2px solid #f4c95d}
+      .resumo-day-cal-scenarios span.up{border-color:#28c58a}.resumo-day-cal-scenarios span.down{border-color:#f05d68}
+      .resumo-day-cal-scenarios b{color:#e7edf4}
+    </style>
+    """, unsafe_allow_html=True)
+    st.markdown("".join(cards), unsafe_allow_html=True)
+    if hidden:
+        st.caption(f"Mais {hidden} evento(s) importante(s) de hoje no calendário completo abaixo.")
+
+
 @st.fragment(run_every=10)
-def render_resumo_daily_analysis():
+def render_resumo_daily_analysis(calendar_events=None, calendar_today=None):
     """Terminal-style cross-asset briefing with compact headline context."""
     import plotly.graph_objects as go
     from plotly.subplots import make_subplots
 
-    quotes, _ = _resumo_focus_snapshot()
+    quotes, global_snapshot = _resumo_focus_snapshot()
     now = datetime.now(ZoneInfo("America/Sao_Paulo"))
+    calendar_today = calendar_today or now.date()
     changes = {}
     for spec in RESUMO_FOCUS_ASSETS:
         key, label, kind = spec["key"], spec["label"], spec["kind"]
@@ -11217,6 +11354,8 @@ def render_resumo_daily_analysis():
         except Exception as exc:
             st.caption(f"Manchetes indisponíveis: {type(exc).__name__}")
 
+        _render_resumo_day_calendar_brief(calendar_events, calendar_today, now, global_snapshot)
+
         with st.expander("Detalhes, bases e fontes por ativo", expanded=False):
             for title, keys in (
                 ("Juros EUA", ("US02Y", "US10Y", "US30Y")),
@@ -11247,8 +11386,8 @@ def render_resumo_daily_analysis():
         st.markdown("### Leitura cruzada")
         st.caption("Cripto, FX e a cesta de ações usam a referência diária da exchange (24h); demais classes usam o fechamento disponível. Os contratos perpétuos são proxies sintéticos. O VIX índice não tem feed WebSocket ativo no momento; UVIX não é equivalente ao VIX.")
         fig = make_subplots(
-            rows=5, cols=1, shared_xaxes=False, vertical_spacing=0.09,
-            subplot_titles=("Mercados tradicionais · variação %", "Cripto · variação móvel 24h", "USD/JPY · BingX · variação 24h", "Tecnologia · Hyperliquid · variação 24h", "Treasuries · variação em bps"),
+            rows=4, cols=1, shared_xaxes=False, vertical_spacing=0.10,
+            subplot_titles=("Mercados tradicionais · variação %", "Cripto · variação móvel 24h", "Tecnologia · Hyperliquid · variação 24h", "Treasuries · variação em bps"),
         )
         price_keys = ("SPX", "DXY", "EURUSD", "AUDJPY", "USDJPY", "EWZ", "BRLUSD", "USDTBRL", "GOLD", "BRENT", "WTI", "VIX")
         yield_keys = ("US02Y", "US10Y", "US30Y")
@@ -11290,26 +11429,23 @@ def render_resumo_daily_analysis():
 
         add_move_bars(price_keys, 1)
         add_move_bars(RESUMO_CRYPTO_KEYS, 2)
-        add_move_bars(RESUMO_FX_KEYS, 3)
-        add_move_bars(RESUMO_TECH_KEYS, 4)
-        add_move_bars(yield_keys, 5, yield_axis=True)
-        for row in (1, 2, 3, 4, 5):
+        add_move_bars(RESUMO_TECH_KEYS, 3)
+        add_move_bars(yield_keys, 4, yield_axis=True)
+        for row in (1, 2, 3, 4):
             fig.add_vline(x=0, line_color="#64748B", line_dash="dot", line_width=1, row=row, col=1)
         fig.update_layout(
-            template="plotly_dark", height=980, margin={"l": 8, "r": 34, "t": 48, "b": 8},
+            template="plotly_dark", height=850, margin={"l": 8, "r": 34, "t": 48, "b": 8},
             paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="#0d1219",
             bargap=0.34, showlegend=False, hoverlabel={"bgcolor": "#111923", "font_size": 12},
         )
         fig.update_xaxes(showgrid=True, gridcolor="#26313e", zeroline=False, row=1, col=1, title_text="Variação (%)")
         fig.update_xaxes(showgrid=True, gridcolor="#26313e", zeroline=False, row=2, col=1, title_text="Variação 24h (%)")
         fig.update_xaxes(showgrid=True, gridcolor="#26313e", zeroline=False, row=3, col=1, title_text="Variação 24h (%)")
-        fig.update_xaxes(showgrid=True, gridcolor="#26313e", zeroline=False, row=4, col=1, title_text="Variação 24h (%)")
-        fig.update_xaxes(showgrid=True, gridcolor="#26313e", zeroline=False, row=5, col=1, title_text="Pontos-base")
+        fig.update_xaxes(showgrid=True, gridcolor="#26313e", zeroline=False, row=4, col=1, title_text="Pontos-base")
         fig.update_yaxes(showgrid=False, autorange="reversed", row=1, col=1)
         fig.update_yaxes(showgrid=False, autorange="reversed", row=2, col=1)
         fig.update_yaxes(showgrid=False, autorange="reversed", row=3, col=1)
         fig.update_yaxes(showgrid=False, autorange="reversed", row=4, col=1)
-        fig.update_yaxes(showgrid=False, autorange="reversed", row=5, col=1)
         fig.update_annotations(font={"size": 12, "color": "#C7D2E0"})
         if fig.data:
             st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False}, key="resumo_cross_asset_histogram")
@@ -12162,7 +12298,7 @@ def pagina_resumo():
         if live_events:
             events = live_events
 
-    render_resumo_daily_analysis()
+    render_resumo_daily_analysis(events, today)
     render_resumo_market_rotation_radar()
     calendar_col, yield_curve_col = st.columns([1.15, 0.85], gap="medium")
     with calendar_col:

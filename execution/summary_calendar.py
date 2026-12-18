@@ -183,6 +183,75 @@ def split_all_summary_calendar_events(
     return sorted(today_events, key=sort_key), sorted(week_events, key=sort_key), week_start, week_end
 
 
+def summary_calendar_has_actual(event: dict[str, Any]) -> bool:
+    """Whether the feed contains a released value rather than a placeholder."""
+    value = next((
+        event[key] for key in ("actual", "Atual", "realizado")
+        if key in event and event[key] is not None and str(event[key]).strip() != ""
+    ), "")
+    return str(value if value is not None else "").strip().casefold() not in {
+        "", "---", "--", "—", "-", "n/a", "na", "none", "null",
+    }
+
+
+def summary_day_calendar_brief(
+    events: list[dict[str, Any]] | None,
+    today: date,
+    now: datetime,
+    *,
+    limit_per_phase: int = 3,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Select a compact set of today's high/medium events, past and upcoming."""
+    phases: dict[str, list[dict[str, Any]]] = {"past": [], "upcoming": [], "unknown": []}
+    for event in events or []:
+        if not isinstance(event, dict) or _event_date(event) != today:
+            continue
+        if summary_calendar_impact(event) not in {"HIGH", "MEDIUM"}:
+            continue
+        raw_time = str(event.get("time") or event.get("Hora") or "")[:5]
+        try:
+            parsed_time = time.fromisoformat(raw_time)
+            event_at = datetime.combine(today, parsed_time, tzinfo=now.tzinfo)
+        except ValueError:
+            event_at = None
+
+        if summary_calendar_has_actual(event):
+            phase, state = "past", "DIVULGADO"
+        elif event_at is None:
+            phase, state = "unknown", "HORÁRIO N/D"
+        elif event_at <= now:
+            phase, state = "past", "HORÁRIO PASSOU · RESULTADO PENDENTE"
+        else:
+            phase, state = "upcoming", "EM BREVE"
+        phases[phase].append({"event": event, "phase": phase, "state": state, "event_at": event_at})
+
+    def impact_tier(row: dict[str, Any]) -> int:
+        return 0 if summary_calendar_impact(row["event"]) == "HIGH" else 1
+
+    past_ranked = sorted(
+        phases["past"],
+        key=lambda row: (impact_tier(row), -(row["event_at"].timestamp() if row["event_at"] else 0)),
+    )
+    upcoming_ranked = sorted(
+        phases["upcoming"],
+        key=lambda row: (impact_tier(row), row["event_at"]),
+    )
+    unknown_ranked = sorted(phases["unknown"], key=impact_tier)
+    limit = max(0, int(limit_per_phase))
+    selected = (
+        sorted(past_ranked[:limit], key=lambda row: row["event_at"] or datetime.min.replace(tzinfo=now.tzinfo))
+        + sorted(upcoming_ranked[:limit], key=lambda row: row["event_at"])
+        + unknown_ranked[:min(1, limit)]
+    )
+    counts = {
+        "past": len(phases["past"]),
+        "upcoming": len(phases["upcoming"]),
+        "unknown": len(phases["unknown"]),
+        "hidden": max(0, len(past_ranked) - limit) + max(0, len(upcoming_ranked) - limit) + max(0, len(unknown_ranked) - min(1, limit)),
+    }
+    return selected, counts
+
+
 def find_next_summary_event(
     events: list[dict[str, Any]] | None,
     now: datetime,
