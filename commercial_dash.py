@@ -10770,11 +10770,22 @@ RESUMO_FOCUS_ASSETS = (
     {"key": "WTI", "label": "Petróleo WTI", "kind": "price", "aliases": ("CL=F", "WTI OIL", "WTI")},
 )
 from execution.summary_crypto_quotes import SUMMARY_CRYPTO_ASSETS, SUMMARY_CRYPTO_LABELS
+from execution.summary_tech_quotes import (
+    SUMMARY_TECH_ASSETS,
+    SUMMARY_TECH_LABELS,
+    resolve_summary_tech_quotes,
+    summary_tech_subscriptions,
+)
 
 RESUMO_CRYPTO_KEYS = tuple(SUMMARY_CRYPTO_ASSETS)
+RESUMO_TECH_KEYS = tuple(SUMMARY_TECH_ASSETS)
 RESUMO_FOCUS_ASSETS += tuple(
     {"key": asset, "label": SUMMARY_CRYPTO_LABELS[asset], "kind": "crypto", "aliases": (asset,)}
     for asset in RESUMO_CRYPTO_KEYS
+)
+RESUMO_FOCUS_ASSETS += tuple(
+    {"key": asset, "label": SUMMARY_TECH_LABELS[asset], "kind": "price", "aliases": (asset,)}
+    for asset in RESUMO_TECH_KEYS
 )
 
 
@@ -10875,6 +10886,7 @@ def _resumo_focus_snapshot():
         "BingX": [{"asset": "AUDJPY", "instrument": audjpy_instrument, "market_type": "Perpétuo"}],
     })
     hub.configure_group("resumo_crypto", summary_crypto_subscriptions())
+    hub.configure_group("resumo_tech_stocks", summary_tech_subscriptions())
     global_data = get_global_markets_data() or {}
     categories = global_data.get("categories", global_data) if isinstance(global_data, dict) else {}
     assets = [item for rows in categories.values() if isinstance(rows, list) for item in rows if isinstance(item, dict)]
@@ -10939,6 +10951,9 @@ def _resumo_focus_snapshot():
             pass
     for asset in RESUMO_CRYPTO_KEYS:
         resolved[asset] = crypto_quotes.get(asset) or {}
+    tech_quotes = resolve_summary_tech_quotes(latest)
+    for asset in RESUMO_TECH_KEYS:
+        resolved[asset] = tech_quotes.get(asset) or {}
     return resolved, global_data
 
 
@@ -11039,8 +11054,9 @@ def render_resumo_daily_analysis():
         reference_text = f"{item['reference']:.3f}%" if item["kind"] == "yield" and item["reference"] is not None else f"{item['reference']:.4f}" if key == "6L" and item["reference"] is not None else f"{item['reference']:,.4f}" if item["reference"] is not None and item["reference"] < 100 else f"{item['reference']:,.2f}" if item["reference"] is not None else "—"
         reference_label = "base móvel 24h" if "móvel" in item["basis"] else "fechamento"
         provenance = f"{item['source']}, {item['age_label']}, {item['freshness']}"
-        if key in {"US02Y", "US10Y", "US30Y", "DXY", "SPX", "EURUSD", "EWZ"} and "perpétuo" in str((quotes.get(key) or {}).get("market_type", "")).lower():
-            provenance += "; referência sintética"
+        if (quote.get("instrument_type") == "synthetic_perpetual"
+                or "perpétuo" in str(quote.get("market_type", "")).lower()):
+            provenance += "; perpétuo sintético/proxy"
         return f"**{item['label']}** {movement_text}; atual {price_text} vs. {reference_label} {reference_text}. _{provenance}_"
 
     def stress_level(keys, threshold_attention, threshold_high, *, yields=False):
@@ -11152,6 +11168,7 @@ def render_resumo_daily_analysis():
                 ("Juros EUA", ("US02Y", "US10Y", "US30Y")),
                 ("Dólar e FX", ("DXY", "EURUSD", "AUDJPY")),
                 ("Ações EUA", ("SPX",)),
+                ("Tecnologia · Hyperliquid 24h", RESUMO_TECH_KEYS),
                 ("Brasil e real", ("EWZ", "BRLUSD", "USDTBRL")),
                 ("Cripto · base móvel 24h", RESUMO_CRYPTO_KEYS),
                 ("Commodities", ("GOLD", "BRENT", "WTI")),
@@ -11172,10 +11189,10 @@ def render_resumo_daily_analysis():
 
     with cross_col:
         st.markdown("### Leitura cruzada")
-        st.caption("Cripto usa janela móvel de 24h; demais classes usam fechamento disponível. Associação não comprova causalidade.")
+        st.caption("Cripto e a cesta de ações usam a referência diária da exchange (24h); demais classes usam o fechamento disponível. Os contratos Hyperliquid são proxies sintéticos, não ações à vista.")
         fig = make_subplots(
-            rows=3, cols=1, shared_xaxes=False, vertical_spacing=0.12,
-            subplot_titles=("Mercados tradicionais · variação %", "Cripto · variação móvel 24h", "Treasuries · variação em bps"),
+            rows=4, cols=1, shared_xaxes=False, vertical_spacing=0.10,
+            subplot_titles=("Mercados tradicionais · variação %", "Cripto · variação móvel 24h", "Tecnologia · Hyperliquid · variação 24h", "Treasuries · variação em bps"),
         )
         price_keys = ("SPX", "DXY", "EURUSD", "AUDJPY", "EWZ", "BRLUSD", "USDTBRL", "GOLD", "BRENT", "WTI")
         yield_keys = ("US02Y", "US10Y", "US30Y")
@@ -11196,6 +11213,8 @@ def render_resumo_daily_analysis():
                     f"{item['price']:.3f}%" if item["kind"] == "yield" else f"{item['price']:,.4f}" if key == "6L" else f"{item['price']:,.4f}" if item["price"] < 100 else f"{item['price']:,.2f}",
                     f"{item['reference']:.3f}%" if yield_axis and item["reference"] is not None else f"{item['reference']:,.4f}" if item["reference"] is not None else "indisponível",
                     item["source"], item["age_label"], item["basis"],
+                    quote.get("market_type") or "mercado à vista/índice",
+                    quote.get("mapping_note") or "",
                 ])
             if not values:
                 return
@@ -11203,7 +11222,8 @@ def render_resumo_daily_analysis():
             hover = (
                 f"<b>%{{y}}</b><br>Variação: {value_fmt}<br>Atual: %{{customdata[0]}}"
                 "<br>Referência: %{customdata[1]}<br>Fonte: %{customdata[2]}"
-                "<br>Idade: %{customdata[3]}<br>Base: %{customdata[4]}<extra></extra>"
+                "<br>Idade: %{customdata[3]}<br>Base: %{customdata[4]}"
+                "<br>Instrumento: %{customdata[5]}<br>%{customdata[6]}<extra></extra>"
             )
             fig.add_trace(go.Bar(
                 x=values, y=labels, orientation="h", marker_color=colors,
@@ -11214,24 +11234,27 @@ def render_resumo_daily_analysis():
 
         add_move_bars(price_keys, 1)
         add_move_bars(RESUMO_CRYPTO_KEYS, 2)
-        add_move_bars(yield_keys, 3, yield_axis=True)
-        for row in (1, 2, 3):
+        add_move_bars(RESUMO_TECH_KEYS, 3)
+        add_move_bars(yield_keys, 4, yield_axis=True)
+        for row in (1, 2, 3, 4):
             fig.add_vline(x=0, line_color="#64748B", line_dash="dot", line_width=1, row=row, col=1)
         fig.update_layout(
-            template="plotly_dark", height=700, margin={"l": 8, "r": 34, "t": 48, "b": 8},
+            template="plotly_dark", height=850, margin={"l": 8, "r": 34, "t": 48, "b": 8},
             paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="#0d1219",
             bargap=0.34, showlegend=False, hoverlabel={"bgcolor": "#111923", "font_size": 12},
         )
         fig.update_xaxes(showgrid=True, gridcolor="#26313e", zeroline=False, row=1, col=1, title_text="Variação (%)")
         fig.update_xaxes(showgrid=True, gridcolor="#26313e", zeroline=False, row=2, col=1, title_text="Variação 24h (%)")
-        fig.update_xaxes(showgrid=True, gridcolor="#26313e", zeroline=False, row=3, col=1, title_text="Pontos-base")
+        fig.update_xaxes(showgrid=True, gridcolor="#26313e", zeroline=False, row=3, col=1, title_text="Variação 24h (%)")
+        fig.update_xaxes(showgrid=True, gridcolor="#26313e", zeroline=False, row=4, col=1, title_text="Pontos-base")
         fig.update_yaxes(showgrid=False, autorange="reversed", row=1, col=1)
         fig.update_yaxes(showgrid=False, autorange="reversed", row=2, col=1)
         fig.update_yaxes(showgrid=False, autorange="reversed", row=3, col=1)
+        fig.update_yaxes(showgrid=False, autorange="reversed", row=4, col=1)
         fig.update_annotations(font={"size": 12, "color": "#C7D2E0"})
         if fig.data:
             st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False}, key="resumo_cross_asset_histogram")
-            st.caption("Passe o cursor para consultar preço, referência, fonte e base. Cripto em janela móvel de 24h.")
+            st.caption("Passe o cursor para consultar preço, referência, fonte, idade e instrumento. Cripto e tecnologia usam referência diária/24h da exchange.")
         else:
             st.info("Histograma aguardando cotações com referência disponível.")
     st.caption(f"WebSocket fresco: {available_live}/{len(RESUMO_FOCUS_ASSETS)} ativos. Perpétuos sintéticos são proxies, não cotações oficiais à vista; leituras descritivas, não sinais de operação.")

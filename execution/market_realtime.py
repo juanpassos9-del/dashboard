@@ -125,7 +125,7 @@ def _add_hyperliquid_candidate(
     ))
 
 
-for _ticker in ("AAPL", "MSFT", "GOOGL", "AMZN", "META", "NVDA", "TSLA"):
+for _ticker in ("AAPL", "MSFT", "GOOGL", "AMZN", "META", "NVDA", "TSLA", "AVGO"):
     _add_hyperliquid_candidate(
         _ticker,
         f"xyz:{_ticker}",
