@@ -10979,14 +10979,72 @@ def _resumo_focus_snapshot():
 
 def _render_resumo_day_calendar_brief(events, today, now, global_data):
     from execution.macro_calendar_ai import interpret_event
-    from execution.summary_calendar import (
-        summary_calendar_country,
-        summary_calendar_has_actual,
-        summary_calendar_impact,
-        summary_day_calendar_brief,
-    )
 
-    rows, counts = summary_day_calendar_brief(events, today, now)
+    try:
+        from execution.summary_calendar import (
+            summary_calendar_country,
+            summary_calendar_has_actual,
+            summary_calendar_impact,
+            summary_day_calendar_brief,
+        )
+
+        rows, counts = summary_day_calendar_brief(events, today, now)
+    except (ImportError, AttributeError):
+        def summary_calendar_country(event):
+            currency = str(event.get("currency") or event.get("Currency") or "N/D").strip()
+            country = str(event.get("country") or event.get("Country") or event.get("País") or "").strip()
+            return currency.upper(), country or currency or "N/D"
+
+        def summary_calendar_impact(event):
+            value = str(event.get("impact") or event.get("importance") or event.get("Impact") or "").strip().casefold()
+            return "HIGH" if value in {"high", "alto"} else "MEDIUM" if value in {"medium", "medio", "médio"} else "LOW"
+
+        def has_actual(event):
+            value = next((event[key] for key in ("actual", "Atual", "realizado") if key in event and event[key] is not None), "")
+            return str(value).strip().casefold() not in {"", "---", "--", "—", "-", "n/a", "na", "none", "null"}
+
+        phases = {"past": [], "upcoming": [], "unknown": []}
+        for event in events or []:
+            raw_date = str(event.get("date") or event.get("Date") or event.get("datetime") or "")[:10]
+            try:
+                event_day = datetime.strptime(raw_date, "%Y-%m-%d").date()
+            except ValueError:
+                continue
+            if event_day != today or summary_calendar_impact(event) not in {"HIGH", "MEDIUM"}:
+                continue
+            raw_time = str(event.get("time") or event.get("Hora") or "")[:5]
+            try:
+                event_at = datetime.strptime(f"{raw_date} {raw_time}", "%Y-%m-%d %H:%M").replace(tzinfo=now.tzinfo)
+            except ValueError:
+                event_at = None
+            if has_actual(event):
+                phase, state = "past", "DIVULGADO"
+            elif event_at is None:
+                phase, state = "unknown", "HORÁRIO N/D"
+            elif event_at <= now:
+                phase, state = "past", "HORÁRIO PASSOU · RESULTADO PENDENTE"
+            else:
+                phase, state = "upcoming", "EM BREVE"
+            phases[phase].append({"event": event, "phase": phase, "state": state, "event_at": event_at})
+
+        tier = lambda row: 0 if summary_calendar_impact(row["event"]) == "HIGH" else 1
+        past = sorted(phases["past"], key=lambda row: (tier(row), -(row["event_at"].timestamp() if row["event_at"] else 0)))
+        upcoming = sorted(phases["upcoming"], key=lambda row: (tier(row), row["event_at"]))
+        unknown = sorted(phases["unknown"], key=tier)
+        rows = (
+            sorted(past[:3], key=lambda row: row["event_at"] or now)
+            + sorted(upcoming[:3], key=lambda row: row["event_at"])
+            + unknown[:1]
+        )
+        counts = {
+            "past": len(phases["past"]), "upcoming": len(phases["upcoming"]),
+            "unknown": len(phases["unknown"]),
+            "hidden": max(0, len(past) - 3) + max(0, len(upcoming) - 3) + max(0, len(unknown) - 1),
+        }
+
+        def summary_calendar_has_actual(event):
+            return has_actual(event)
+
     st.markdown("#### Agenda econômica · hoje")
     st.caption(
         f"{counts['past']} divulgado(s)/passado(s) · {counts['upcoming']} próximo(s) · "
