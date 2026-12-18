@@ -12357,7 +12357,6 @@ def pagina_resumo():
             events = live_events
 
     render_resumo_daily_analysis(events, today)
-    render_resumo_market_rotation_radar()
     calendar_col, yield_curve_col = st.columns([1.15, 0.85], gap="medium")
     with calendar_col:
         _render_resumo_calendar_panel(events, today, global_data)
