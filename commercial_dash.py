@@ -10776,6 +10776,7 @@ from execution.summary_fx_quotes import (
     resolve_summary_fx_quotes,
     summary_fx_subscriptions,
 )
+from execution.summary_movement_labels import classify_group_movement
 from execution.summary_tech_quotes import (
     SUMMARY_TECH_ASSETS,
     SUMMARY_TECH_LABELS,
@@ -11098,19 +11099,17 @@ def render_resumo_daily_analysis():
             provenance += "; perpétuo sintético/proxy"
         return f"**{item['label']}** {movement_text}; atual {price_text} vs. {reference_label} {reference_text}. _{provenance}_"
 
-    def stress_level(keys, threshold_attention, threshold_high, *, yields=False):
-        values = []
-        for key in keys:
-            item = changes[key]
-            value = abs(item["delta"] * 100) if yields and item["delta"] is not None else abs(item["pct"]) if item["pct"] is not None else None
-            if value is not None:
-                values.append(value)
-        strongest = max(values, default=0)
-        if strongest >= threshold_high:
-            return "PRESSÃO ELEVADA"
-        if strongest >= threshold_attention:
-            return "ATENÇÃO"
-        return "MOVIMENTO CONTIDO" if values else "DADOS INSUFICIENTES"
+    def movement_label(keys, threshold_attention, threshold_strong, *, yields=False):
+        values = [
+            item["delta"] * 100 if yields and item["delta"] is not None else item["pct"]
+            for key in keys
+            for item in (changes[key],)
+        ]
+        return classify_group_movement(
+            values,
+            threshold_attention=threshold_attention,
+            threshold_strong=threshold_strong,
+        )
 
     def move_compact(key):
         item = changes[key]
@@ -11156,21 +11155,23 @@ def render_resumo_daily_analysis():
         )
 
         brief_rows = [
-            ("RISCO GLOBAL", risk_summary, risk_detail, stress_level(("SPX", "DXY"), 0.5, 1.0)),
-            ("JUROS EUA", rates_summary, " · ".join(move_compact(key) for key in ("US02Y", "US10Y", "US30Y")), stress_level(("US02Y", "US10Y", "US30Y"), 3, 8, yields=True)),
-            ("DÓLAR & FX", fx_summary, " · ".join(move_compact(key) for key in ("DXY", "EURUSD", "AUDJPY", "USDJPY")), stress_level(("DXY", "EURUSD", "AUDJPY", "USDJPY"), 0.35, 0.9)),
-            ("AÇÕES EUA · 8 TECH", tech_summary, tech_detail, stress_level(RESUMO_TECH_KEYS, 1.5, 4.0)),
-            ("BRASIL", brazil_summary, " · ".join(move_compact(key) for key in ("EWZ", "BRLUSD", "USDTBRL")), stress_level(("EWZ", "BRLUSD", "USDTBRL"), 0.5, 1.25)),
-            ("CRIPTO · 24H", crypto_summary, crypto_detail, stress_level(RESUMO_CRYPTO_KEYS, 3, 6)),
-            ("COMMODITIES", "Ouro e petróleo: movimento do recorte", " · ".join(move_compact(key) for key in ("GOLD", "BRENT", "WTI")), stress_level(("GOLD", "BRENT", "WTI"), 0.7, 1.5)),
+            ("RISCO GLOBAL", risk_summary, risk_detail, movement_label(("SPX", "DXY"), 0.5, 1.0)),
+            ("JUROS EUA", rates_summary, " · ".join(move_compact(key) for key in ("US02Y", "US10Y", "US30Y")), movement_label(("US02Y", "US10Y", "US30Y"), 3, 8, yields=True)),
+            ("DÓLAR & FX", fx_summary, " · ".join(move_compact(key) for key in ("DXY", "EURUSD", "AUDJPY", "USDJPY")), movement_label(("DXY", "EURUSD", "AUDJPY", "USDJPY"), 0.35, 0.9)),
+            ("AÇÕES EUA · 8 TECH", tech_summary, tech_detail, movement_label(RESUMO_TECH_KEYS, 1.5, 4.0)),
+            ("BRASIL", brazil_summary, " · ".join(move_compact(key) for key in ("EWZ", "BRLUSD", "USDTBRL")), movement_label(("EWZ", "BRLUSD"), 0.5, 1.25)),
+            ("CRIPTO · 24H", crypto_summary, crypto_detail, movement_label(RESUMO_CRYPTO_KEYS, 3, 6)),
+            ("COMMODITIES", "Ouro e petróleo: movimento do recorte", " · ".join(move_compact(key) for key in ("GOLD", "BRENT", "WTI")), movement_label(("GOLD", "BRENT", "WTI"), 0.7, 1.5)),
         ]
 
         def brief_status_class(status):
-            if status == "PRESSÃO ELEVADA":
-                return "high"
-            if status == "ATENÇÃO":
-                return "attention"
-            if status == "MOVIMENTO CONTIDO":
+            if status.startswith("ALTA"):
+                return "up"
+            if status.startswith("QUEDA"):
+                return "down"
+            if status == "MISTA":
+                return "mixed"
+            if status == "ESTÁVEL":
                 return "quiet"
             return "unknown"
 
@@ -11186,7 +11187,7 @@ def render_resumo_daily_analysis():
           .resumo-day-brief>div{display:flex;justify-content:space-between;gap:7px;align-items:center}
           .resumo-day-brief b{font-size:.57rem;color:#8fa0b3}
           .resumo-day-brief span{font-size:.49rem;font-weight:850;white-space:nowrap}
-          .resumo-day-brief span.high{color:#f06470}.resumo-day-brief span.attention{color:#f0bd58}.resumo-day-brief span.quiet{color:#48c9a0}
+          .resumo-day-brief span.up{color:#48c9a0}.resumo-day-brief span.down{color:#f06470}.resumo-day-brief span.mixed{color:#f0bd58}.resumo-day-brief span.quiet{color:#94a3b8}
           .resumo-day-brief span.unknown{color:#94a3b8}
           .resumo-day-brief strong{display:block;color:#e8eef5;font-size:.69rem;line-height:1.3;margin-top:3px}
           .resumo-day-brief small{display:block;color:#9aa9b9;font-size:.57rem;line-height:1.35;margin-top:3px}
