@@ -11056,6 +11056,26 @@ def render_resumo_daily_analysis():
     else:
         crypto_summary = "Cotações cripto aguardando atualização"
         crypto_detail = f"Sem variação 24h disponível · cobertura 0/{len(RESUMO_CRYPTO_KEYS)}"
+    tech_values = [(key, changes[key]["pct"]) for key in RESUMO_TECH_KEYS if changes[key]["pct"] is not None]
+    tech_gainers = sum(value > 0 for _, value in tech_values)
+    tech_losers = sum(value < 0 for _, value in tech_values)
+    if tech_values:
+        tech_leader = max(tech_values, key=lambda item: item[1])
+        tech_laggard = min(tech_values, key=lambda item: item[1])
+        tech_summary = (
+            "Predomínio de altas" if tech_gainers > tech_losers else
+            "Predomínio de baixas" if tech_losers > tech_gainers else
+            "Movimento dividido"
+        )
+        tech_detail = (
+            f"Amplitude {tech_gainers} em alta / {tech_losers} em queda · "
+            f"destaque {changes[tech_leader[0]]['label']} {tech_leader[1]:+.2f}% · "
+            f"menor {changes[tech_laggard[0]]['label']} {tech_laggard[1]:+.2f}% · "
+            f"cobertura {len(tech_values)}/{len(RESUMO_TECH_KEYS)} · base 24h"
+        )
+    else:
+        tech_summary = "Aguardando ticks frescos da Hyperliquid"
+        tech_detail = f"Sem variação disponível · cobertura 0/{len(RESUMO_TECH_KEYS)} · base 24h"
     yield_moves = [changes[key]["delta"] * 100 for key in ("US02Y", "US10Y", "US30Y") if changes[key]["delta"] is not None]
 
     def quote_line(key):
@@ -11121,11 +11141,25 @@ def render_resumo_daily_analysis():
             brazil_summary = "EWZ e BRL/USD alinhados" if (ewz > 0 and brlusd > 0) or (ewz < 0 and brlusd < 0) else "EWZ e BRL/USD divergem"
         else:
             brazil_summary = "Leitura de Brasil incompleta"
+        usdjpy = changes["USDJPY"]["pct"]
+        if usdjpy is None:
+            fx_summary = "USD/JPY aguarda tick fresco; leitura de câmbio incompleta"
+        elif usdjpy > 0:
+            fx_summary = "USD ganha terreno frente ao iene no recorte"
+        elif usdjpy < 0:
+            fx_summary = "Iene ganha terreno frente ao USD no recorte"
+        else:
+            fx_summary = "USD/JPY estável no recorte"
+        risk_detail = (
+            f"{move_compact('SPX')} · {move_compact('DXY')} · "
+            + ("VIX sem feed WebSocket ao vivo" if changes["VIX"]["price"] is None else move_compact("VIX"))
+        )
 
         brief_rows = [
-            ("RISCO GLOBAL", risk_summary, f"{move_compact('SPX')} · {move_compact('DXY')}", stress_level(("SPX", "DXY"), 0.5, 1.0)),
+            ("RISCO GLOBAL", risk_summary, risk_detail, stress_level(("SPX", "DXY"), 0.5, 1.0)),
             ("JUROS EUA", rates_summary, " · ".join(move_compact(key) for key in ("US02Y", "US10Y", "US30Y")), stress_level(("US02Y", "US10Y", "US30Y"), 3, 8, yields=True)),
-            ("DÓLAR & FX", "Câmbio confirma ou diverge do movimento do dólar", " · ".join(move_compact(key) for key in ("EURUSD", "AUDJPY")), stress_level(("DXY", "EURUSD", "AUDJPY"), 0.35, 0.9)),
+            ("DÓLAR & FX", fx_summary, " · ".join(move_compact(key) for key in ("DXY", "EURUSD", "AUDJPY", "USDJPY")), stress_level(("DXY", "EURUSD", "AUDJPY", "USDJPY"), 0.35, 0.9)),
+            ("AÇÕES EUA · 8 TECH", tech_summary, tech_detail, stress_level(RESUMO_TECH_KEYS, 1.5, 4.0)),
             ("BRASIL", brazil_summary, " · ".join(move_compact(key) for key in ("EWZ", "BRLUSD", "USDTBRL")), stress_level(("EWZ", "BRLUSD", "USDTBRL"), 0.5, 1.25)),
             ("CRIPTO · 24H", crypto_summary, crypto_detail, stress_level(RESUMO_CRYPTO_KEYS, 3, 6)),
             ("COMMODITIES", "Ouro e petróleo: movimento do recorte", " · ".join(move_compact(key) for key in ("GOLD", "BRENT", "WTI")), stress_level(("GOLD", "BRENT", "WTI"), 0.7, 1.5)),
