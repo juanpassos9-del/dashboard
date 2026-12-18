@@ -16287,7 +16287,7 @@ def pagina_correlacao():
           {{
             "autosize": true,
             "symbol": "USA500",
-            "interval": "{interval}",
+            "interval": "1",
             "timezone": "America/Sao_Paulo",
             "theme": "{theme}",
             "style": "2",
@@ -16331,7 +16331,7 @@ def pagina_correlacao():
           {{
             "autosize": true,
             "symbol": "TVC:GOLD",
-            "interval": "{interval}",
+            "interval": "1",
             "timezone": "America/Sao_Paulo",
             "theme": "{theme}",
             "style": "2",
