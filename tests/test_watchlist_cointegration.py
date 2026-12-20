@@ -2,7 +2,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from execution.watchlist_quant import _cointegration_signals
+from execution.watchlist_quant import (
+    _cointegration_signals,
+    _fresh_realtime_prices,
+    _snapshot,
+)
 
 
 def test_engle_granger_finds_cointegrated_log_price_pair():
@@ -48,3 +52,46 @@ def test_cointegration_does_not_compare_across_asset_blocks():
     ]
 
     assert _cointegration_signals(universe, frames) == []
+
+
+def test_fresh_realtime_prices_only_accepts_fresh_exact_asset_matches():
+    universe = [{"ticker": "BTC-USD", "symbol": "BTC", "aliases": ["BTCUSDT"], "block": "Cripto"}]
+    data = {
+        "categories": {
+            "Cripto": [
+                {
+                    "symbol": "BTC-USD", "source_symbol": "BTCUSDT",
+                    "price": 101.5, "source": "Binance WebSocket",
+                    "age_seconds": 3, "is_realtime": True,
+                    "market_type": "Perpetual",
+                },
+                {
+                    "symbol": "BTC-USD", "price": 999,
+                    "age_seconds": 60, "is_realtime": True,
+                },
+            ]
+        }
+    }
+
+    quotes = _fresh_realtime_prices(data, universe)
+
+    assert quotes["BTC-USD"]["price"] == 101.5
+    assert quotes["BTC-USD"]["market_type"] == "Perpetual"
+
+
+def test_snapshot_uses_live_mark_without_replacing_daily_history():
+    close = pd.Series(np.linspace(90, 100, 100))
+    frame = pd.DataFrame({
+        "Close": close,
+        "High": close + 1,
+        "Low": close - 1,
+    })
+    asset = {"ticker": "TEST", "symbol": "TST", "block": "EUA"}
+
+    snapshot = _snapshot(asset, frame, {"price": 110, "source": "Hyperliquid WebSocket", "age_seconds": 2})
+
+    assert snapshot["price"] == 110
+    assert snapshot["is_realtime"] is True
+    assert snapshot["price_source"] == "Hyperliquid WebSocket"
+    assert snapshot["ret20"] > 0
+    assert frame["Close"].iloc[-1] == 100

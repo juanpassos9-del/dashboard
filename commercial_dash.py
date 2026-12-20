@@ -14121,12 +14121,22 @@ def pagina_watchlist():
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def get_watchlist_quant_cached(global_data, schema_version="watchlist_quant_v3"):
-    from execution.watchlist_quant import build_watchlist_quant
+def get_watchlist_quant_history_cached(tickers: tuple[str, ...], schema_version="watchlist_quant_history_v1"):
+    from execution.watchlist_quant import _download_history
 
-    return build_watchlist_quant(global_data)
+    return _download_history(list(tickers))
 
 
+@st.cache_data(ttl=15, show_spinner=False)
+def get_watchlist_quant_cached(global_data, schema_version="watchlist_quant_v4"):
+    from execution.watchlist_quant import _asset_universe, build_watchlist_quant
+
+    tickers = tuple(item["ticker"] for item in _asset_universe())
+    history_frames = get_watchlist_quant_history_cached(tickers)
+    return build_watchlist_quant(global_data, history_frames=history_frames)
+
+
+@st.fragment(run_every="15s")
 def pagina_watchlist_quant():
     """Quant screening using dashboard/watchlist universe."""
     st.title("WATCHLIST QUANT")
@@ -14164,6 +14174,10 @@ def pagina_watchlist_quant():
         """,
         unsafe_allow_html=True,
     )
+    st.caption(
+        f"Preços atuais: {payload.get('realtime_assets', 0)} ativos com WebSocket fresco; "
+        "os demais usam o último fechamento diário do Yahoo. Indicadores históricos e testes de cointegração continuam baseados em candles diários."
+    )
 
     def fmt_quant_df(rows: list[dict[str, Any]], cols: list[str], rename: dict[str, str]):
         if not rows:
@@ -14200,10 +14214,10 @@ def pagina_watchlist_quant():
         st.markdown("#### Pairs Trading / StatArb")
         fmt_quant_df(
             payload.get("pairs", []),
-            ["pair", "block", "long", "short", "corr", "zscore", "score", "setup"],
+            ["pair", "block", "long", "short", "corr", "zscore", "price_mode", "score", "setup"],
             {
                 "pair": "Par", "block": "Classe", "long": "Comprar", "short": "Vender",
-                "corr": "Correlacao", "zscore": "Z Spread", "score": "Score", "setup": "Setup",
+                "corr": "Correlacao", "zscore": "Z Spread", "price_mode": "Preco atual", "score": "Score", "setup": "Setup",
             },
         )
     with tab4:
@@ -14211,11 +14225,11 @@ def pagina_watchlist_quant():
         st.caption("Preços ajustados diários do Yahoo, até 252 pregões. Exibe pares com q-value ≤ 10% após correção Benjamini–Hochberg; z-score |1,5| ou maior marca spread esticado. Cointegração histórica não garante reversão futura.")
         fmt_quant_df(
             payload.get("cointegration", []),
-            ["pair", "block", "direction", "long", "short", "hedge_ratio", "p_value", "q_value", "zscore", "half_life", "observations", "score", "setup"],
+            ["pair", "block", "direction", "long", "short", "hedge_ratio", "p_value", "q_value", "zscore", "price_mode", "half_life", "observations", "score", "setup"],
             {
                 "pair": "Par", "block": "Classe", "direction": "Leitura", "long": "Long", "short": "Short",
                 "hedge_ratio": "Hedge ratio", "p_value": "p-value", "q_value": "q-value FDR", "zscore": "Z spread",
-                "half_life": "Meia-vida (dias)", "observations": "Observações", "score": "Score", "setup": "Estado",
+                "price_mode": "Preço atual", "half_life": "Meia-vida (dias)", "observations": "Observações", "score": "Score", "setup": "Estado",
             },
         )
     with tab5:

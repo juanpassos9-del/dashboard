@@ -30,13 +30,14 @@ def _safe_float(value, default=0.0) -> float:
     return default
 
 
-def _asset_universe(limit_per_block: int = 12) -> list[dict[str, str]]:
-    rows: list[dict[str, str]] = []
+def _asset_universe(limit_per_block: int = 12) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
     for block, group in ASSET_GROUPS.items():
         for symbol, meta in list(group.get("assets", {}).items())[:limit_per_block]:
             rows.append({
                 "symbol": symbol,
                 "ticker": meta["ticker"],
+                "aliases": meta.get("aliases", []),
                 "block": block,
                 "sector": meta.get("sector", block),
                 "driver": meta.get("driver", ""),
@@ -103,17 +104,28 @@ def _atr(df: pd.DataFrame, length: int = 14) -> float:
     return _safe_float(tr.rolling(length).mean().iloc[-1], 0.0)
 
 
-def _snapshot(asset: dict[str, str], df: pd.DataFrame) -> dict[str, Any] | None:
+def _snapshot(
+    asset: dict[str, str],
+    df: pd.DataFrame,
+    realtime_quote: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
     if df.empty or len(df) < 80:
         return None
     close = df["Close"].astype(float)
-    price = _safe_float(close.iloc[-1])
+    historical_price = _safe_float(close.iloc[-1])
+    price = _safe_float((realtime_quote or {}).get("price"), historical_price)
     ma20 = _safe_float(close.rolling(20).mean().iloc[-1])
     ma50 = _safe_float(close.rolling(50).mean().iloc[-1])
     ma200 = _safe_float(close.rolling(200).mean().iloc[-1], ma50)
-    ret20 = _ret(close, 20)
-    ret60 = _ret(close, 60)
-    ret120 = _ret(close, 120)
+    def current_return(periods: int) -> float:
+        if len(close) <= periods:
+            return 0.0
+        reference = _safe_float(close.iloc[-periods - 1], 0.0)
+        return ((price / reference) - 1) * 100 if reference > 0 else 0.0
+
+    ret20 = current_return(20)
+    ret60 = current_return(60)
+    ret120 = current_return(120)
     vol20 = _safe_float(close.pct_change().tail(20).std() * math.sqrt(252) * 100, 0.0)
     vol60 = _safe_float(close.pct_change().tail(60).std() * math.sqrt(252) * 100, vol20)
     vol252 = _safe_float(close.pct_change().tail(252).std() * math.sqrt(252) * 100, vol60)
@@ -129,9 +141,18 @@ def _snapshot(asset: dict[str, str], df: pd.DataFrame) -> dict[str, Any] | None:
         sigma252 = (price - mean252) / std252
     atr_pct = (atr14 / price) * 100 if price > 0 else 0.0
     vol_ratio = vol20 / vol252 if vol252 > 0 else 1.0
+    price_std20 = _safe_float(close.tail(20).std(), 0.0)
+    if price_std20 > 0:
+        z20 = (price - ma20) / price_std20
+    if std252 > 0:
+        sigma252 = (price - mean252) / std252
     return {
         **asset,
         "price": price,
+        "price_source": str((realtime_quote or {}).get("source") or "Yahoo Finance diário"),
+        "market_type": (realtime_quote or {}).get("market_type"),
+        "is_realtime": bool(realtime_quote),
+        "quote_age_seconds": (realtime_quote or {}).get("age_seconds"),
         "ma20": ma20,
         "ma50": ma50,
         "ma200": ma200,
@@ -296,7 +317,12 @@ def _crypto_quant_signal(s: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _pairs_signals(universe: list[dict[str, str]], frames: dict[str, pd.DataFrame], max_pairs: int = 12) -> list[dict[str, Any]]:
+def _pairs_signals(
+    universe: list[dict[str, str]],
+    frames: dict[str, pd.DataFrame],
+    max_pairs: int = 12,
+    live_prices: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     signals: list[dict[str, Any]] = []
     by_ticker = {item["ticker"]: item for item in universe}
     tickers = list(frames.keys())
@@ -321,7 +347,11 @@ def _pairs_signals(universe: list[dict[str, str]], frames: dict[str, pd.DataFram
             std = _safe_float(ratio.tail(80).std(), 0.0)
             if std <= 0:
                 continue
-            z = _safe_float((ratio.iloc[-1] - mean) / std, 0.0)
+            live_a = _safe_float((live_prices or {}).get(a, {}).get("price"), 0.0)
+            live_b = _safe_float((live_prices or {}).get(b, {}).get("price"), 0.0)
+            price_mode = "WebSocket" if live_a > 0 and live_b > 0 else "Yahoo diário"
+            current_ratio = live_a / live_b if live_a > 0 and live_b > 0 else _safe_float(ratio.iloc[-1], 0.0)
+            z = _safe_float((current_ratio - mean) / std, 0.0)
             if abs(z) < 1.45:
                 continue
             long_ticker, short_ticker = (b, a) if z > 0 else (a, b)
@@ -334,6 +364,7 @@ def _pairs_signals(universe: list[dict[str, str]], frames: dict[str, pd.DataFram
                 "short": by_ticker[short_ticker]["symbol"],
                 "corr": round(corr, 2),
                 "zscore": round(z, 2),
+                "price_mode": price_mode,
                 "score": round(score, 1),
                 "setup": "spread acima da media" if z > 0 else "spread abaixo da media",
             })
@@ -347,12 +378,13 @@ def _cointegration_signals(
     min_observations: int = 120,
     fdr_limit: float = 0.10,
     entry_zscore: float = 1.5,
+    live_prices: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Engle-Granger pairs screened on log prices with BH-adjusted p-values."""
     by_ticker = {item["ticker"]: item for item in universe}
     closes: dict[str, pd.Series] = {}
     for ticker, frame in frames.items():
-        column = "Adj Close" if "Adj Close" in frame.columns else "Close"
+        column = "Close" if "Close" in frame.columns else "Adj Close"
         if column not in frame.columns:
             continue
         close = pd.to_numeric(frame[column], errors="coerce").dropna().tail(252)
@@ -390,7 +422,15 @@ def _cointegration_signals(
             spread_std = float(np.std(recent_spread, ddof=1)) if len(recent_spread) > 1 else 0.0
             if spread_std <= 1e-12:
                 continue
-            zscore = float((spread[-1] - np.mean(recent_spread)) / spread_std)
+            live_a = _safe_float((live_prices or {}).get(ticker_a, {}).get("price"), 0.0)
+            live_b = _safe_float((live_prices or {}).get(ticker_b, {}).get("price"), 0.0)
+            if live_a > 0 and live_b > 0:
+                current_spread = math.log(live_a) - (intercept + hedge_ratio * math.log(live_b))
+                price_mode = "WebSocket"
+            else:
+                current_spread = float(spread[-1])
+                price_mode = "Yahoo diário"
+            zscore = float((current_spread - np.mean(recent_spread)) / spread_std)
             lagged = spread[:-1]
             delta = np.diff(spread)
             lag_var = float(np.var(lagged)) if len(lagged) else 0.0
@@ -406,6 +446,7 @@ def _cointegration_signals(
                 "hedge_ratio": float(hedge_ratio),
                 "p_value": float(p_value),
                 "zscore": zscore,
+                "price_mode": price_mode,
                 "half_life": half_life,
                 "observations": len(joined),
             })
@@ -439,6 +480,7 @@ def _cointegration_signals(
             "p_value": round(row["p_value"], 4),
             "q_value": round(q_value, 4),
             "zscore": round(zscore, 2),
+            "price_mode": row["price_mode"],
             "half_life": round(row["half_life"], 1) if row["half_life"] is not None else None,
             "observations": row["observations"],
             "score": round(score, 1),
@@ -447,13 +489,67 @@ def _cointegration_signals(
     return sorted(signals, key=lambda row: (row["q_value"], -abs(row["zscore"])))[:max_pairs]
 
 
-def build_watchlist_quant(global_data: dict | None = None, max_items: int = 12) -> dict[str, Any]:
-    del global_data
+def _fresh_realtime_prices(
+    global_data: dict | None,
+    universe: list[dict[str, str]],
+    max_age_seconds: float = 20.0,
+) -> dict[str, dict[str, Any]]:
+    if not isinstance(global_data, dict):
+        return {}
+    categories = global_data.get("categories", global_data)
+    if not isinstance(categories, dict):
+        return {}
+
+    normalized_universe: dict[str, dict[str, str]] = {}
+    for asset in universe:
+        aliases = [asset.get("symbol"), asset.get("ticker"), asset.get("name"), *asset.get("aliases", [])]
+        for alias in aliases:
+            key = str(alias or "").strip().upper().replace(" ", "")
+            if key:
+                normalized_universe[key] = asset
+
+    live_prices: dict[str, dict[str, Any]] = {}
+    for rows in categories.values():
+        if not isinstance(rows, list):
+            continue
+        for item in rows:
+            if not isinstance(item, dict) or not item.get("is_realtime"):
+                continue
+            try:
+                age = float(item.get("age_seconds"))
+                price = float(item.get("price"))
+            except (TypeError, ValueError):
+                continue
+            if age < 0 or age > max_age_seconds or price <= 0:
+                continue
+            identifiers = {
+                str(item.get(field) or "").strip().upper().replace(" ", "")
+                for field in ("symbol", "source_symbol", "name", "display_symbol", "ticker")
+            }
+            identifiers.discard("")
+            matched_assets = {normalized_universe[key]["ticker"] for key in identifiers if key in normalized_universe}
+            for ticker in matched_assets:
+                live_prices[ticker] = {
+                    "price": price,
+                    "source": str(item.get("source") or "WebSocket"),
+                    "age_seconds": age,
+                    "market_type": item.get("market_type"),
+                    "source_symbol": item.get("source_symbol") or item.get("symbol"),
+                }
+    return live_prices
+
+
+def build_watchlist_quant(
+    global_data: dict | None = None,
+    max_items: int = 12,
+    history_frames: dict[str, pd.DataFrame] | None = None,
+) -> dict[str, Any]:
     universe = _asset_universe()
-    frames = _download_history([item["ticker"] for item in universe])
+    frames = history_frames if history_frames is not None else _download_history([item["ticker"] for item in universe])
+    live_prices = _fresh_realtime_prices(global_data, universe)
     snapshots = []
     for item in universe:
-        snap = _snapshot(item, frames.get(item["ticker"], pd.DataFrame()))
+        snap = _snapshot(item, frames.get(item["ticker"], pd.DataFrame()), live_prices.get(item["ticker"]))
         if snap:
             snapshots.append(snap)
 
@@ -463,8 +559,8 @@ def build_watchlist_quant(global_data: dict | None = None, max_items: int = 12) 
         key=lambda row: row["score"],
         reverse=True,
     )[:max_items]
-    pairs = _pairs_signals(universe, frames, max_pairs=max_items)
-    cointegration = _cointegration_signals(universe, frames, max_pairs=max_items)
+    pairs = _pairs_signals(universe, frames, max_pairs=max_items, live_prices=live_prices)
+    cointegration = _cointegration_signals(universe, frames, max_pairs=max_items, live_prices=live_prices)
     event_driven = sorted(
         [signal for signal in (_event_driven_signal(s) for s in snapshots) if signal],
         key=lambda row: row["score"],
@@ -483,6 +579,10 @@ def build_watchlist_quant(global_data: dict | None = None, max_items: int = 12) 
     return {
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "assets_loaded": len(snapshots),
+        "realtime_assets": len(live_prices),
+        "realtime_symbols": sorted(
+            item["symbol"] for item in universe if item["ticker"] in live_prices
+        ),
         "momentum": momentum,
         "mean_reversion": mean_reversion,
         "pairs": pairs,
