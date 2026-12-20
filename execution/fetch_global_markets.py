@@ -676,6 +676,59 @@ def _fetch_us02y_yahoo_candidate(name, ticker_symbol):
         return None
 
 
+def _fetch_deribit_dvol_candidate(name, ticker_symbol):
+    if ticker_symbol != "DERIBIT:BTC-DVOL":
+        return None
+    try:
+        end_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        start_ms = end_ms - 24 * 60 * 60 * 1000
+        response = requests.get(
+            "https://www.deribit.com/api/v2/public/get_volatility_index_data",
+            params={
+                "currency": "BTC",
+                "start_timestamp": start_ms,
+                "end_timestamp": end_ms,
+                "resolution": "60",
+            },
+            timeout=8,
+        )
+        response.raise_for_status()
+        candles = (response.json().get("result") or {}).get("data") or []
+        valid = []
+        for candle in candles:
+            if not isinstance(candle, list) or len(candle) < 5:
+                continue
+            timestamp, open_price, high, low, close = candle[:5]
+            values = [_finite_float(value) for value in (timestamp, open_price, high, low, close)]
+            if all(value is not None for value in values) and values[4] > 0:
+                valid.append(values)
+        if not valid:
+            return None
+
+        timestamp, open_price, high, low, close = valid[-1]
+        previous_close = valid[0][1] if len(valid) > 1 else open_price
+        change = ((close - previous_close) / previous_close) * 100 if previous_close else 0.0
+        source_time = datetime.fromtimestamp(timestamp / 1000, tz=timezone.utc)
+        return {
+            "name": name,
+            "symbol": ticker_symbol,
+            "source_symbol": "BTC DVOL",
+            "source": "Deribit API",
+            "source_timestamp": source_time.isoformat(),
+            "age_seconds": float(round(_age_seconds(source_time), 1)),
+            "price": _round_price(close),
+            "high": _round_price(max(candle[2] for candle in valid)),
+            "low": _round_price(min(candle[3] for candle in valid)),
+            "change": float(round(change, 2)),
+            "change_5m": None,
+            "prev_close": _round_price(previous_close),
+            "mapping_note": "Índice de volatilidade implícita de 30 dias do Bitcoin; fonte pública Deribit.",
+        }
+    except Exception as e:
+        print(f"[!] Deribit DVOL falhou: {e}")
+        return None
+
+
 def _quote_candidates(name, ticker_symbol, yfinance_df=None):
     candidates = []
     quote_class = None
@@ -689,6 +742,10 @@ def _quote_candidates(name, ticker_symbol, yfinance_df=None):
         candidate = _candidate_from_frame(name, ticker_symbol, yfinance_df, source="Yahoo Finance")
         if candidate:
             candidates.append(candidate)
+
+    deribit_candidate = _fetch_deribit_dvol_candidate(name, ticker_symbol)
+    if deribit_candidate:
+        candidates.append(deribit_candidate)
 
     fred_candidate = _fetch_fred_yield_candidate(name, ticker_symbol)
     if fred_candidate:
@@ -865,6 +922,14 @@ def fetch_global_data(save_file=True):
             "FTSE 100": "^FTSE",
             "VIX": "^VIX"
         },
+        "🌪️ VOLATILIDADE": {
+            "VIX": "^VIX",
+            "VXN": "^VXN",
+            "GVZ": "^GVZ",
+            "OVX": "^OVX",
+            "VXEWZ": "^VXEWZ",
+            "DVOL BTC": "DERIBIT:BTC-DVOL",
+        },
         "💱 MOEDAS / FOREX": {
             "DXY (Dólar Index)": "DX-Y.NYB",
             "USDBRL (Comercial)": "BRL=X",
@@ -927,7 +992,10 @@ def fetch_global_data(save_file=True):
     # 1. Coleta todos os tickers únicos
     all_tickers = []
     for cat in categories_config.values():
-        all_tickers.extend([ticker for ticker in cat.values() if not str(ticker).startswith("FRED:")])
+        all_tickers.extend([
+            ticker for ticker in cat.values()
+            if not str(ticker).startswith(("FRED:", "DERIBIT:"))
+        ])
     all_tickers = list(set(all_tickers))
     
     print(f"[*] Buscando dados para {len(all_tickers)} ativos via yfinance...")
