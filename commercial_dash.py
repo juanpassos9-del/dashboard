@@ -14121,7 +14121,7 @@ def pagina_watchlist():
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def get_watchlist_quant_cached(global_data, schema_version="watchlist_quant_v2"):
+def get_watchlist_quant_cached(global_data, schema_version="watchlist_quant_v3"):
     from execution.watchlist_quant import build_watchlist_quant
 
     return build_watchlist_quant(global_data)
@@ -14130,14 +14130,14 @@ def get_watchlist_quant_cached(global_data, schema_version="watchlist_quant_v2")
 def pagina_watchlist_quant():
     """Quant screening using dashboard/watchlist universe."""
     st.title("WATCHLIST QUANT")
-    st.caption("Screening quantitativo com Momentum, Reversao a Media, Pairs/StatArb, Event-driven, Volatility e Crypto Quant.")
+    st.caption("Screening quantitativo com Momentum, Reversao a Media, Pairs/StatArb, Cointegracao, Event-driven, Volatility e Crypto Quant.")
 
     global_data = get_global_markets_data()
     if st.button("Atualizar WATCHLIST QUANT", type="primary", use_container_width=True, key="watchlist_quant_refresh"):
         get_watchlist_quant_cached.clear()
 
     try:
-        payload = get_watchlist_quant_cached(global_data, "watchlist_quant_v2")
+        payload = get_watchlist_quant_cached(global_data, "watchlist_quant_v3")
     except Exception as e:
         st.error(f"Nao foi possivel gerar o screening quant agora: {e}")
         return
@@ -14173,7 +14173,7 @@ def pagina_watchlist_quant():
         df = df[[col for col in cols if col in df.columns]].rename(columns=rename)
         st.dataframe(df, hide_index=True, use_container_width=True, height=min(520, 38 + len(df) * 36))
 
-    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(["Momentum", "Reversao a Media", "Pairs / StatArb", "Event-driven", "Volatility", "Crypto Quant"])
+    tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs(["Momentum", "Reversao a Media", "Pairs / StatArb", "Cointegração", "Event-driven", "Volatility", "Crypto Quant"])
     with tab1:
         st.markdown("#### Momentum / Trend Following")
         fmt_quant_df(
@@ -14207,6 +14207,18 @@ def pagina_watchlist_quant():
             },
         )
     with tab4:
+        st.markdown("#### Cointegração · Engle–Granger")
+        st.caption("Preços ajustados diários do Yahoo, até 252 pregões. Exibe pares com q-value ≤ 10% após correção Benjamini–Hochberg; z-score |1,5| ou maior marca spread esticado. Cointegração histórica não garante reversão futura.")
+        fmt_quant_df(
+            payload.get("cointegration", []),
+            ["pair", "block", "direction", "long", "short", "hedge_ratio", "p_value", "q_value", "zscore", "half_life", "observations", "score", "setup"],
+            {
+                "pair": "Par", "block": "Classe", "direction": "Leitura", "long": "Long", "short": "Short",
+                "hedge_ratio": "Hedge ratio", "p_value": "p-value", "q_value": "q-value FDR", "zscore": "Z spread",
+                "half_life": "Meia-vida (dias)", "observations": "Observações", "score": "Score", "setup": "Estado",
+            },
+        )
+    with tab5:
         st.markdown("#### Event-driven")
         fmt_quant_df(
             payload.get("event_driven", []),
@@ -14217,7 +14229,7 @@ def pagina_watchlist_quant():
                 "ret20": "Impulso 20d %", "z20": "Z 20d", "vol20": "Vol 20d %", "setup": "Setup",
             },
         )
-    with tab5:
+    with tab6:
         st.markdown("#### Volatility Regime")
         fmt_quant_df(
             payload.get("volatility", []),
@@ -14230,7 +14242,7 @@ def pagina_watchlist_quant():
                 "setup": "Leitura",
             },
         )
-    with tab6:
+    with tab7:
         st.markdown("#### Crypto Quant")
         fmt_quant_df(
             payload.get("crypto_quant", []),

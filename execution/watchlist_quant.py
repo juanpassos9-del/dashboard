@@ -13,6 +13,9 @@ from typing import Any
 
 import pandas as pd
 import yfinance as yf
+import numpy as np
+from statsmodels.stats.multitest import multipletests
+from statsmodels.tsa.stattools import coint
 
 from execution.watchlist_ai import ASSET_GROUPS
 
@@ -337,6 +340,113 @@ def _pairs_signals(universe: list[dict[str, str]], frames: dict[str, pd.DataFram
     return sorted(signals, key=lambda row: row["score"], reverse=True)[:max_pairs]
 
 
+def _cointegration_signals(
+    universe: list[dict[str, str]],
+    frames: dict[str, pd.DataFrame],
+    max_pairs: int = 12,
+    min_observations: int = 120,
+    fdr_limit: float = 0.10,
+    entry_zscore: float = 1.5,
+) -> list[dict[str, Any]]:
+    """Engle-Granger pairs screened on log prices with BH-adjusted p-values."""
+    by_ticker = {item["ticker"]: item for item in universe}
+    closes: dict[str, pd.Series] = {}
+    for ticker, frame in frames.items():
+        column = "Adj Close" if "Adj Close" in frame.columns else "Close"
+        if column not in frame.columns:
+            continue
+        close = pd.to_numeric(frame[column], errors="coerce").dropna().tail(252)
+        close = close[close > 0]
+        if len(close) >= min_observations:
+            closes[ticker] = close
+
+    candidates: list[dict[str, Any]] = []
+    tickers = list(closes)
+    for index, ticker_a in enumerate(tickers):
+        asset_a = by_ticker.get(ticker_a)
+        if not asset_a:
+            continue
+        for ticker_b in tickers[index + 1:]:
+            asset_b = by_ticker.get(ticker_b)
+            if not asset_b or asset_a.get("block") != asset_b.get("block"):
+                continue
+            joined = pd.concat([closes[ticker_a], closes[ticker_b]], axis=1, join="inner").dropna()
+            if len(joined) < min_observations:
+                continue
+            log_a = np.log(joined.iloc[:, 0].to_numpy(dtype=float))
+            log_b = np.log(joined.iloc[:, 1].to_numpy(dtype=float))
+            if np.std(log_a) <= 1e-12 or np.std(log_b) <= 1e-12:
+                continue
+            try:
+                _test_stat, p_value, _critical_values = coint(log_a, log_b, trend="c", autolag="aic")
+                hedge_ratio, intercept = np.polyfit(log_b, log_a, 1)
+            except (ValueError, FloatingPointError, np.linalg.LinAlgError):
+                continue
+            if not math.isfinite(float(p_value)) or not math.isfinite(float(hedge_ratio)):
+                continue
+
+            spread = log_a - (intercept + hedge_ratio * log_b)
+            recent_spread = spread[-80:]
+            spread_std = float(np.std(recent_spread, ddof=1)) if len(recent_spread) > 1 else 0.0
+            if spread_std <= 1e-12:
+                continue
+            zscore = float((spread[-1] - np.mean(recent_spread)) / spread_std)
+            lagged = spread[:-1]
+            delta = np.diff(spread)
+            lag_var = float(np.var(lagged)) if len(lagged) else 0.0
+            slope = float(np.cov(lagged, delta, ddof=0)[0, 1] / lag_var) if lag_var > 1e-12 else 0.0
+            half_life = float(-math.log(2) / slope) if slope < 0 else None
+            candidates.append({
+                "pair": f"{asset_a['symbol']} / {asset_b['symbol']}",
+                "block": asset_a["block"],
+                "ticker_a": ticker_a,
+                "ticker_b": ticker_b,
+                "symbol_a": asset_a["symbol"],
+                "symbol_b": asset_b["symbol"],
+                "hedge_ratio": float(hedge_ratio),
+                "p_value": float(p_value),
+                "zscore": zscore,
+                "half_life": half_life,
+                "observations": len(joined),
+            })
+
+    if not candidates:
+        return []
+    q_values = multipletests([row["p_value"] for row in candidates], method="fdr_bh")[1]
+    signals = []
+    for row, q_value in zip(candidates, q_values):
+        q_value = float(q_value)
+        if q_value > fdr_limit:
+            continue
+        zscore = row["zscore"]
+        if abs(zscore) >= entry_zscore:
+            direction = "SHORT spread" if zscore > 0 else "LONG spread"
+            long_ticker, short_ticker = (row["ticker_b"], row["ticker_a"]) if zscore > 0 else (row["ticker_a"], row["ticker_b"])
+            setup = "spread acima da faixa" if zscore > 0 else "spread abaixo da faixa"
+        else:
+            direction = "Neutro"
+            long_ticker = short_ticker = None
+            setup = "cointegrado; aguardando desvio do spread"
+        score = min(100.0, 65.0 * (1.0 - q_value) + min(35.0, abs(zscore) * 10.0))
+        signals.append({
+            "strategy": "Cointegração Engle-Granger",
+            "pair": row["pair"],
+            "block": row["block"],
+            "direction": direction,
+            "long": by_ticker[long_ticker]["symbol"] if long_ticker else "—",
+            "short": by_ticker[short_ticker]["symbol"] if short_ticker else "—",
+            "hedge_ratio": round(row["hedge_ratio"], 3),
+            "p_value": round(row["p_value"], 4),
+            "q_value": round(q_value, 4),
+            "zscore": round(zscore, 2),
+            "half_life": round(row["half_life"], 1) if row["half_life"] is not None else None,
+            "observations": row["observations"],
+            "score": round(score, 1),
+            "setup": setup,
+        })
+    return sorted(signals, key=lambda row: (row["q_value"], -abs(row["zscore"])))[:max_pairs]
+
+
 def build_watchlist_quant(global_data: dict | None = None, max_items: int = 12) -> dict[str, Any]:
     del global_data
     universe = _asset_universe()
@@ -354,6 +464,7 @@ def build_watchlist_quant(global_data: dict | None = None, max_items: int = 12) 
         reverse=True,
     )[:max_items]
     pairs = _pairs_signals(universe, frames, max_pairs=max_items)
+    cointegration = _cointegration_signals(universe, frames, max_pairs=max_items)
     event_driven = sorted(
         [signal for signal in (_event_driven_signal(s) for s in snapshots) if signal],
         key=lambda row: row["score"],
@@ -375,6 +486,7 @@ def build_watchlist_quant(global_data: dict | None = None, max_items: int = 12) 
         "momentum": momentum,
         "mean_reversion": mean_reversion,
         "pairs": pairs,
+        "cointegration": cointegration,
         "event_driven": event_driven,
         "volatility": volatility,
         "crypto_quant": crypto_quant,
@@ -382,6 +494,7 @@ def build_watchlist_quant(global_data: dict | None = None, max_items: int = 12) 
             "top_momentum": momentum[0]["symbol"] if momentum else "---",
             "top_reversion": mean_reversion[0]["symbol"] if mean_reversion else "---",
             "top_pair": pairs[0]["pair"] if pairs else "---",
+            "top_cointegration": cointegration[0]["pair"] if cointegration else "---",
             "top_event": event_driven[0]["symbol"] if event_driven else "---",
             "top_volatility": volatility[0]["symbol"] if volatility else "---",
             "top_crypto": crypto_quant[0]["symbol"] if crypto_quant else "---",
