@@ -8036,11 +8036,9 @@ def pagina_monitor_macro():
             "Abrir FedWatch no site da CME",
             "https://www.cmegroup.com/markets/interest-rates/cme-fedwatch-tool",
         )
-        st.caption("Se a CME bloquear a incorporação nesta sessão, abra a ferramenta pelo botão acima.")
-        st.components.v1.iframe(
-            "https://cmegroup-tools.quikstrike.net/User/QuikStrikeTools.aspx?viewitemid=IntegratedFedWatchTool&userId=lwolf&jobRole=&company=&companyType=",
-            height=860,
-            scrolling=True,
+        st.info(
+            "A CME valida a origem da sessão e bloqueia o FedWatch quando o QuikStrike é aberto dentro deste dashboard. "
+            "Use o botão acima para carregar a ferramenta oficial; as probabilidades continuam atribuídas à CME."
         )
 
     st.markdown(
