@@ -8027,6 +8027,21 @@ def pagina_monitor_macro():
     updated_at = html.escape(str(payload.get("updated_at", "---")).replace("T", " "))
     summary = html.escape(str(regime.get("summary", "Sem resumo macro.")))
 
+    with st.expander("CME FedWatch · probabilidades para as próximas reuniões do FOMC", expanded=False):
+        st.caption(
+            "Probabilidades implícitas nos futuros de Fed Funds de 30 dias, exibidas pelo componente oficial da CME. "
+            "São expectativas de mercado, não uma previsão garantida nem recomendação."
+        )
+        st.link_button(
+            "Abrir FedWatch no site da CME",
+            "https://www.cmegroup.com/markets/interest-rates/cme-fedwatch-tool",
+        )
+        st.components.v1.iframe(
+            "https://cmegroup-tools.quikstrike.net/User/QuikStrikeTools.aspx?viewitemid=IntegratedFedWatchTool&userId=lwolf&jobRole=&company=&companyType=&userId=&jobRole=&company=&companyType=",
+            height=860,
+            scrolling=True,
+        )
+
     st.markdown(
         textwrap.dedent(f"""
         <style>
