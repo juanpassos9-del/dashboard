@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-from execution.watchlist_quant import _return_anomaly_signal
+from execution.watchlist_quant import _pairs_signals, _return_anomaly_signal
 
 
 def _benchmark_frames():
@@ -45,3 +45,23 @@ def test_return_anomaly_falls_back_to_daily_when_one_live_leg_is_missing():
     assert result["ready"] is True
     assert result["price_mode"] == "Yahoo · último candle diário"
     assert result["quote_sources"] == {}
+
+
+def test_pairs_quant_ignores_added_benchmark_series_outside_its_universe():
+    rng = np.random.default_rng(72)
+    dates = pd.bdate_range("2025-01-01", periods=100)
+    base = np.exp(np.cumsum(rng.normal(0, 0.01, len(dates))))
+    frames = {
+        "A": pd.DataFrame({"Close": base}, index=dates),
+        "B": pd.DataFrame({"Close": base * (1 + np.linspace(0, 0.15, len(dates)))}, index=dates),
+        "^GSPC": pd.DataFrame({"Close": base * 10}, index=dates),
+        "^IXIC": pd.DataFrame({"Close": base * 11}, index=dates),
+    }
+    universe = [
+        {"ticker": "A", "symbol": "AAA", "block": "EUA"},
+        {"ticker": "B", "symbol": "BBB", "block": "EUA"},
+    ]
+
+    rows = _pairs_signals(universe, frames)
+
+    assert all("^GSPC" not in row["pair"] and "^IXIC" not in row["pair"] for row in rows)

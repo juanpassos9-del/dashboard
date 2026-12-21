@@ -331,7 +331,7 @@ def _pairs_signals(
 ) -> list[dict[str, Any]]:
     signals: list[dict[str, Any]] = []
     by_ticker = {item["ticker"]: item for item in universe}
-    tickers = list(frames.keys())
+    tickers = [ticker for ticker in frames if ticker in by_ticker]
     closes = {}
     for ticker in tickers:
         close = frames[ticker]["Close"].astype(float).tail(160)
