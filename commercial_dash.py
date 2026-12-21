@@ -12377,7 +12377,7 @@ def pagina_resumo():
     with yield_curve_col:
         st.markdown("#### Curva de juros americana")
         render_yield_curve_regime_panel()
-        render_koyfin_terminal_global_embed()
+        render_koyfin_terminal_trading_embed()
 
     _render_resumo_executive_summary(
         global_data,
@@ -12385,6 +12385,8 @@ def pagina_resumo():
         events,
         datetime.now(ZoneInfo("America/Sao_Paulo")),
     )
+
+    secao_fluxo_estrangeiro_fragment()
 
     st.markdown("### Notícias")
     mural_col, feed_col = st.columns([1, 1], gap="medium")
