@@ -14143,9 +14143,11 @@ def get_watchlist_quant_history_cached(tickers: tuple[str, ...], schema_version=
 
 @st.cache_data(ttl=15, show_spinner=False)
 def get_watchlist_quant_cached(global_data, schema_version="watchlist_quant_v4"):
-    from execution.watchlist_quant import _asset_universe, build_watchlist_quant
+    from execution.watchlist_quant import RETURN_ANOMALY_ASSETS, _asset_universe, build_watchlist_quant
 
-    tickers = tuple(item["ticker"] for item in _asset_universe())
+    tickers = tuple(item["ticker"] for item in _asset_universe()) + tuple(
+        item["ticker"] for item in RETURN_ANOMALY_ASSETS
+    )
     history_frames = get_watchlist_quant_history_cached(tickers)
     return build_watchlist_quant(global_data, history_frames=history_frames)
 
@@ -14161,7 +14163,7 @@ def pagina_watchlist_quant():
         get_watchlist_quant_cached.clear()
 
     try:
-        payload = get_watchlist_quant_cached(global_data, "watchlist_quant_v3")
+        payload = get_watchlist_quant_cached(global_data, "watchlist_quant_v5")
     except Exception as e:
         st.error(f"Nao foi possivel gerar o screening quant agora: {e}")
         return
@@ -14201,7 +14203,7 @@ def pagina_watchlist_quant():
         df = df[[col for col in cols if col in df.columns]].rename(columns=rename)
         st.dataframe(df, hide_index=True, use_container_width=True, height=min(520, 38 + len(df) * 36))
 
-    tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs(["Momentum", "Reversao a Media", "Pairs / StatArb", "Cointegração", "Event-driven", "Volatility", "Crypto Quant"])
+    tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs(["Momentum", "Reversao a Media", "Pairs / StatArb", "Cointegração", "Event-driven", "Volatility", "Crypto Quant", "Anomalia de retornos"])
     with tab1:
         st.markdown("#### Momentum / Trend Following")
         fmt_quant_df(
@@ -14281,6 +14283,52 @@ def pagina_watchlist_quant():
                 "ret20": "Ret 20d %", "ret60": "Ret 60d %", "vol20": "Vol 20d %", "setup": "Setup",
             },
         )
+    with tab8:
+        anomaly = payload.get("return_anomaly", {})
+        st.markdown("#### S&P 500 × Nasdaq 100 · divergência de retornos")
+        st.caption(
+            "Spread calculado como retorno do S&P 500 menos beta × retorno do Nasdaq 100. "
+            "O beta e a faixa de referência vêm dos últimos 60 pregões alinhados; |Z| ≥ 1,5 indica afastamento estatístico, não garante reversão."
+        )
+        if not anomaly.get("ready"):
+            st.warning(anomaly.get("reason", "Dados insuficientes para calcular a anomalia."))
+        else:
+            kpi1, kpi2, kpi3, kpi4 = st.columns(4)
+            kpi1.metric("S&P 500 · retorno", f"{anomaly['spx_return_pct']:+.2f}%")
+            kpi2.metric("Nasdaq 100 · retorno", f"{anomaly['nasdaq_return_pct']:+.2f}%")
+            kpi3.metric("Z da divergência", f"{anomaly['zscore']:+.2f}", help="Desvio do retorno relativo ajustado por beta contra a distribuição dos últimos 60 pregões.")
+            kpi4.metric("Beta histórico", f"{anomaly['beta']:.2f}")
+            state_color = "#F87171" if abs(anomaly["zscore"]) >= anomaly["threshold"] else "#34D399"
+            st.markdown(
+                f"**Leitura:** <span style='color:{state_color};font-weight:700'>{html.escape(anomaly['state'])}</span> · "
+                f"{html.escape(anomaly['convergence'])}",
+                unsafe_allow_html=True,
+            )
+            sides = f" | Hipótese relativa: long {anomaly['long']} / short {anomaly['short']}" if anomaly["long"] != "—" else ""
+            source_note = " + ".join(str(value) for value in anomaly.get("quote_sources", {}).values() if value)
+            st.caption(
+                f"Fonte atual: {anomaly['price_mode']}" + (f" ({source_note})" if source_note else "")
+                + f" · {anomaly['observations']} pregões na janela.{sides}"
+            )
+            points = anomaly.get("chart_points", [])
+            if points:
+                import plotly.graph_objects as go
+
+                chart = pd.DataFrame(points)
+                fig = go.Figure()
+                fig.add_hrect(y0=-anomaly["threshold"], y1=anomaly["threshold"], fillcolor="rgba(148,163,184,.08)", line_width=0)
+                fig.add_hline(y=anomaly["threshold"], line_dash="dash", line_color="#F87171")
+                fig.add_hline(y=-anomaly["threshold"], line_dash="dash", line_color="#34D399")
+                fig.add_hline(y=0, line_color="#64748B", line_width=1)
+                fig.add_trace(go.Scatter(x=chart["date"], y=chart["zscore"], mode="lines", name="Z da divergência", line={"color": "#38BDF8", "width": 2}))
+                fig.update_layout(
+                    height=310, margin={"l": 25, "r": 20, "t": 22, "b": 30},
+                    paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="#0B1220",
+                    font={"color": "#CBD5E1"}, showlegend=False,
+                    xaxis={"title": "Pregões", "showgrid": False},
+                    yaxis={"title": "Z-score", "gridcolor": "#1E293B"},
+                )
+                st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
 
 
 @st.cache_data(ttl=60, show_spinner=False)

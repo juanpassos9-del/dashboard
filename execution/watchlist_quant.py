@@ -20,6 +20,12 @@ from statsmodels.tsa.stattools import coint
 from execution.watchlist_ai import ASSET_GROUPS
 
 
+RETURN_ANOMALY_ASSETS = [
+    {"ticker": "^GSPC", "symbol": "S&P 500", "aliases": ["SPX", "SP500"], "block": "Índices"},
+    {"ticker": "^IXIC", "symbol": "Nasdaq 100", "aliases": ["NASDAQ", "NASDAQ100", "NDX"], "block": "Índices"},
+]
+
+
 def _safe_float(value, default=0.0) -> float:
     try:
         value = float(value)
@@ -539,6 +545,110 @@ def _fresh_realtime_prices(
     return live_prices
 
 
+def _return_anomaly_signal(
+    frames: dict[str, pd.DataFrame],
+    live_prices: dict[str, dict[str, Any]] | None = None,
+    window: int = 60,
+    threshold: float = 1.5,
+) -> dict[str, Any]:
+    spx = frames.get("^GSPC", pd.DataFrame())
+    nasdaq = frames.get("^IXIC", pd.DataFrame())
+    if spx.empty or nasdaq.empty or "Close" not in spx or "Close" not in nasdaq:
+        return {"ready": False, "reason": "Histórico diário do S&P 500 ou Nasdaq indisponível."}
+
+    prices = pd.concat([
+        pd.to_numeric(spx["Close"], errors="coerce").rename("spx"),
+        pd.to_numeric(nasdaq["Close"], errors="coerce").rename("nasdaq"),
+    ], axis=1).dropna()
+    prices = prices[(prices["spx"] > 0) & (prices["nasdaq"] > 0)]
+    returns = prices.pct_change().dropna() * 100
+    if len(returns) < window + 5:
+        return {"ready": False, "reason": f"Histórico insuficiente: necessários ao menos {window + 5} pregões alinhados."}
+
+    sample = returns.tail(window)
+    variance_nasdaq = float(sample["nasdaq"].var(ddof=1))
+    if not math.isfinite(variance_nasdaq) or variance_nasdaq <= 1e-12:
+        return {"ready": False, "reason": "Variação insuficiente no Nasdaq para estimar a relação do par."}
+    beta = float(sample["spx"].cov(sample["nasdaq"]) / variance_nasdaq)
+    residual_history = sample["spx"] - beta * sample["nasdaq"]
+    mean = float(residual_history.mean())
+    std = float(residual_history.std(ddof=1))
+    if not math.isfinite(std) or std <= 1e-9:
+        return {"ready": False, "reason": "Dispersão histórica insuficiente para calcular a anomalia."}
+
+    latest_daily = returns.iloc[-1]
+    live_spx = _safe_float((live_prices or {}).get("^GSPC", {}).get("price"), 0.0)
+    live_nasdaq = _safe_float((live_prices or {}).get("^IXIC", {}).get("price"), 0.0)
+    live_pair = live_spx > 0 and live_nasdaq > 0
+    if live_pair:
+        spx_close = prices["spx"]
+        nasdaq_close = prices["nasdaq"]
+        try:
+            from zoneinfo import ZoneInfo
+
+            today_ny = datetime.now(ZoneInfo("America/New_York")).date()
+            last_date = pd.Timestamp(prices.index[-1]).date()
+        except Exception:
+            today_ny = datetime.now().date()
+            last_date = pd.Timestamp(prices.index[-1]).date()
+        ref_index = -2 if last_date >= today_ny and len(prices) > 1 else -1
+        spx_ref = _safe_float(spx_close.iloc[ref_index], 0.0)
+        nasdaq_ref = _safe_float(nasdaq_close.iloc[ref_index], 0.0)
+        spx_return = (live_spx / spx_ref - 1) * 100 if spx_ref > 0 else float(latest_daily["spx"])
+        nasdaq_return = (live_nasdaq / nasdaq_ref - 1) * 100 if nasdaq_ref > 0 else float(latest_daily["nasdaq"])
+        price_mode = "WebSocket · proxy perpétuo"
+    else:
+        spx_return = float(latest_daily["spx"])
+        nasdaq_return = float(latest_daily["nasdaq"])
+        price_mode = "Yahoo · último candle diário"
+
+    residual_now = spx_return - beta * nasdaq_return
+    zscore = (residual_now - mean) / std
+    if zscore >= threshold:
+        state = "S&P 500 acima da relação histórica"
+        convergence = "Possível convergência: Nasdaq superar o S&P 500"
+        long_side, short_side = "Nasdaq 100", "S&P 500"
+    elif zscore <= -threshold:
+        state = "S&P 500 abaixo da relação histórica"
+        convergence = "Possível convergência: S&P 500 superar o Nasdaq"
+        long_side, short_side = "S&P 500", "Nasdaq 100"
+    else:
+        state = "Dentro da faixa histórica"
+        convergence = "Sem distorção estatística relevante"
+        long_side = short_side = "—"
+
+    chart_returns = returns.copy()
+    chart_residual = chart_returns["spx"] - beta * chart_returns["nasdaq"]
+    chart_z = (chart_residual - mean) / std
+    chart_points = [
+        {"date": pd.Timestamp(index).strftime("%Y-%m-%d"), "zscore": round(float(value), 3)}
+        for index, value in chart_z.tail(window).items()
+        if math.isfinite(float(value))
+    ]
+    return {
+        "ready": True,
+        "pair": "S&P 500 / Nasdaq 100",
+        "spx_return_pct": round(spx_return, 3),
+        "nasdaq_return_pct": round(nasdaq_return, 3),
+        "beta": round(beta, 3),
+        "residual_pp": round(residual_now, 3),
+        "historical_mean_pp": round(mean, 3),
+        "zscore": round(zscore, 2),
+        "threshold": threshold,
+        "state": state,
+        "convergence": convergence,
+        "long": long_side,
+        "short": short_side,
+        "price_mode": price_mode,
+        "chart_points": chart_points,
+        "observations": len(sample),
+        "quote_sources": {
+            "spx": (live_prices or {}).get("^GSPC", {}).get("source"),
+            "nasdaq": (live_prices or {}).get("^IXIC", {}).get("source"),
+        } if live_pair else {},
+    }
+
+
 def build_watchlist_quant(
     global_data: dict | None = None,
     max_items: int = 12,
@@ -546,7 +656,8 @@ def build_watchlist_quant(
 ) -> dict[str, Any]:
     universe = _asset_universe()
     frames = history_frames if history_frames is not None else _download_history([item["ticker"] for item in universe])
-    live_prices = _fresh_realtime_prices(global_data, universe)
+    quant_assets = universe + RETURN_ANOMALY_ASSETS
+    live_prices = _fresh_realtime_prices(global_data, quant_assets)
     snapshots = []
     for item in universe:
         snap = _snapshot(item, frames.get(item["ticker"], pd.DataFrame()), live_prices.get(item["ticker"]))
@@ -561,6 +672,7 @@ def build_watchlist_quant(
     )[:max_items]
     pairs = _pairs_signals(universe, frames, max_pairs=max_items, live_prices=live_prices)
     cointegration = _cointegration_signals(universe, frames, max_pairs=max_items, live_prices=live_prices)
+    return_anomaly = _return_anomaly_signal(frames, live_prices)
     event_driven = sorted(
         [signal for signal in (_event_driven_signal(s) for s in snapshots) if signal],
         key=lambda row: row["score"],
@@ -581,12 +693,13 @@ def build_watchlist_quant(
         "assets_loaded": len(snapshots),
         "realtime_assets": len(live_prices),
         "realtime_symbols": sorted(
-            item["symbol"] for item in universe if item["ticker"] in live_prices
+            item["symbol"] for item in quant_assets if item["ticker"] in live_prices
         ),
         "momentum": momentum,
         "mean_reversion": mean_reversion,
         "pairs": pairs,
         "cointegration": cointegration,
+        "return_anomaly": return_anomaly,
         "event_driven": event_driven,
         "volatility": volatility,
         "crypto_quant": crypto_quant,
