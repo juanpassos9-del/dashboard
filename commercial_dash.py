@@ -10701,9 +10701,24 @@ def render_resumo_quote_boards(br_rows):
             f"Yahoo diário · {row.get('date') or 'sessão recente'}", live=False,
             weekly=row.get("change_5d"), currency="R$",
         ))
+    from execution.summary_brazil_quotes import (
+        resolve_summary_brazil_quotes,
+        summary_brazil_subscriptions,
+    )
+
+    brazil_hub = get_cryptodash_realtime_hub()
+    brazil_hub.configure_group("resumo_brazil_adr", summary_brazil_subscriptions())
+    pbr_quote = resolve_summary_brazil_quotes(brazil_hub.latest_quotes()).get("PBR") or {}
+    if pbr_quote:
+        age = pbr_quote.get("age_seconds")
+        age_label = f"BingX WebSocket · {int(age)}s · perpétuo ADR" if age is not None else "BingX WebSocket · perpétuo ADR"
+        brazil_cards.append(quote_card(
+            "PBR", "Petrobras · ADR em USD", pbr_quote.get("price"), pbr_quote.get("change_24h"),
+            age_label, live=True, currency="US$",
+        ))
     brazil_session = max((row.get("date", "") for row in br_rows or []), default="sem dado")
     world_source_note = "WS Binance / OKX / BingX · ações tokenizadas e índices perpétuos sintéticos"
-    brazil_source_note = f"Yahoo Finance · fechamento diário · pregão {brazil_session} · sem WebSocket B3 mapeado"
+    brazil_source_note = f"Ações B3: Yahoo · fechamento diário ({brazil_session}) · PBR: BingX WebSocket · ADR/perpétuo em USD, não PETR4"
 
     from execution.summary_crypto_quotes import (
         SUMMARY_CRYPTO_ASSETS,
@@ -10751,7 +10766,7 @@ def render_resumo_quote_boards(br_rows):
         f"<section class='resumo-board'><h3 class='resumo-board-title'>Mundo <span class='resumo-board-meta'>WS quando disponível</span></h3>"
         f"<div class='resumo-quote-grid'>{''.join(world_cards) or '<div class=\"resumo-quote-name\">Cotações ainda indisponíveis</div>'}</div>"
         f"<div class='resumo-board-meta' style='margin-top:9px'>{html.escape(world_source_note)}</div></section>"
-        f"<section class='resumo-board'><h3 class='resumo-board-title'>Brasil <span class='resumo-board-meta'>fechamento</span></h3>"
+        f"<section class='resumo-board'><h3 class='resumo-board-title'>Brasil <span class='resumo-board-meta'>B3 + ADR ao vivo</span></h3>"
         f"<div class='resumo-quote-grid'>{''.join(brazil_cards) or '<div class=\"resumo-quote-name\">Cotações B3 indisponíveis</div>'}</div>"
         f"<div class='resumo-board-meta' style='margin-top:9px'>{html.escape(brazil_source_note)}</div></section>"
         f"<section class='resumo-board'><h3 class='resumo-board-title'>Commodities <span class='resumo-board-meta'>ouro · Brent · WTI</span></h3>"
@@ -10803,6 +10818,7 @@ RESUMO_FX_KEYS = tuple(SUMMARY_FX_ASSETS)
 RESUMO_TECH_KEYS = tuple(SUMMARY_TECH_ASSETS)
 RESUMO_FOCUS_ASSETS += (
     {"key": "VIX", "label": "VIX", "kind": "price", "aliases": ("^VIX", "VIX")},
+    {"key": "PBR", "label": "Petrobras · ADR", "kind": "price", "aliases": ("PBR",)},
 )
 RESUMO_FOCUS_ASSETS += tuple(
     {"key": asset, "label": SUMMARY_CRYPTO_LABELS[asset], "kind": "crypto", "aliases": (asset,)}
@@ -10908,6 +10924,10 @@ def _resumo_focus_snapshot():
     """Resolve the summary's cross-asset basket and share the existing AUD/JPY WS."""
     from execution.cryptodash import BINGX_FX_INSTRUMENTS
     from execution.summary_crypto_quotes import resolve_summary_crypto_quotes, summary_crypto_subscriptions
+    from execution.summary_brazil_quotes import (
+        resolve_summary_brazil_quotes,
+        summary_brazil_subscriptions,
+    )
 
     hub = get_cryptodash_realtime_hub()
     audjpy_instrument = BINGX_FX_INSTRUMENTS["AUDJPY"]
@@ -10917,6 +10937,7 @@ def _resumo_focus_snapshot():
     hub.configure_group("resumo_crypto", summary_crypto_subscriptions())
     hub.configure_group("resumo_fx", summary_fx_subscriptions())
     hub.configure_group("resumo_tech_stocks", summary_tech_subscriptions())
+    hub.configure_group("resumo_brazil_adr", summary_brazil_subscriptions())
     global_data = get_global_markets_data() or {}
     categories = global_data.get("categories", global_data) if isinstance(global_data, dict) else {}
     assets = [item for rows in categories.values() if isinstance(rows, list) for item in rows if isinstance(item, dict)]
@@ -10987,6 +11008,7 @@ def _resumo_focus_snapshot():
     fx_quotes = resolve_summary_fx_quotes(latest)
     for asset in RESUMO_FX_KEYS:
         resolved[asset] = fx_quotes.get(asset) or {}
+    resolved["PBR"] = resolve_summary_brazil_quotes(hub.latest_quotes()).get("PBR") or {}
     resolved["VIX"] = {}
     return resolved, global_data
 
@@ -11349,6 +11371,16 @@ def render_resumo_daily_analysis(calendar_events=None, calendar_today=None):
             brazil_summary = "EWZ e BRL/USD alinhados" if (ewz > 0 and brlusd > 0) or (ewz < 0 and brlusd < 0) else "EWZ e BRL/USD divergem"
         else:
             brazil_summary = "Leitura de Brasil incompleta"
+        pbr_pct = changes["PBR"]["pct"]
+        if pbr_pct is not None:
+            pbr_direction = (
+                "PBR ADR em alta forte" if pbr_pct >= 1.25 else
+                "PBR ADR em alta" if pbr_pct > 0 else
+                "PBR ADR em queda forte" if pbr_pct <= -1.25 else
+                "PBR ADR em queda" if pbr_pct < 0 else
+                "PBR ADR estável"
+            )
+            brazil_summary = f"{brazil_summary} · {pbr_direction}"
         usdjpy = changes["USDJPY"]["pct"]
         if usdjpy is None:
             fx_summary = "USD/JPY aguarda tick fresco; leitura de câmbio incompleta"
@@ -11368,7 +11400,7 @@ def render_resumo_daily_analysis(calendar_events=None, calendar_today=None):
             ("JUROS EUA", rates_summary, " · ".join(move_compact(key) for key in ("US02Y", "US10Y", "US30Y")), movement_label(("US02Y", "US10Y", "US30Y"), 3, 8, yields=True)),
             ("DÓLAR & FX", fx_summary, " · ".join(move_compact(key) for key in ("DXY", "EURUSD", "AUDJPY", "USDJPY")), movement_label(("DXY", "EURUSD", "AUDJPY", "USDJPY"), 0.35, 0.9)),
             ("AÇÕES EUA · 8 TECH", tech_summary, tech_detail, movement_label(RESUMO_TECH_KEYS, 1.5, 4.0)),
-            ("BRASIL", brazil_summary, " · ".join(move_compact(key) for key in ("EWZ", "BRLUSD", "USDTBRL")), movement_label(("EWZ", "BRLUSD"), 0.5, 1.25)),
+            ("BRASIL", brazil_summary, " · ".join(move_compact(key) for key in ("EWZ", "PBR", "BRLUSD", "USDTBRL")), movement_label(("EWZ", "PBR", "BRLUSD"), 0.5, 1.25)),
             ("CRIPTO · 24H", crypto_summary, crypto_detail, movement_label(RESUMO_CRYPTO_KEYS, 3, 6)),
             ("COMMODITIES", "Ouro e petróleo: movimento do recorte", " · ".join(move_compact(key) for key in ("GOLD", "BRENT", "WTI")), movement_label(("GOLD", "BRENT", "WTI"), 0.7, 1.5)),
         ]
@@ -11436,7 +11468,7 @@ def render_resumo_daily_analysis(calendar_events=None, calendar_today=None):
                 ("Volatilidade", ("VIX",)),
                 ("Tecnologia · Hyperliquid 24h", RESUMO_TECH_KEYS),
                 ("FX · BingX 24h", RESUMO_FX_KEYS),
-                ("Brasil e real", ("EWZ", "BRLUSD", "USDTBRL")),
+                ("Brasil e real", ("EWZ", "PBR", "BRLUSD", "USDTBRL")),
                 ("Cripto · base móvel 24h", RESUMO_CRYPTO_KEYS),
                 ("Commodities", ("GOLD", "BRENT", "WTI")),
             ):
@@ -11450,18 +11482,20 @@ def render_resumo_daily_analysis(calendar_events=None, calendar_today=None):
             if ewz is not None and brlusd is not None:
                 confirmation = (ewz > 0 and brlusd > 0) or (ewz < 0 and brlusd < 0)
                 st.caption(f"EWZ e BRL/USD {'estão alinhados' if confirmation else 'divergem'} no recorte; sessões e instrumentos não são idênticos.")
+            if changes["PBR"]["price"] is not None:
+                st.caption("PBR é ADR de Petrobras negociado em USD via perpétuo BingX; serve como proxy ao vivo, não como cotação de PETR4 na B3.")
             if gold is not None or brent is not None or wti is not None:
                 st.caption("Movimentos de ouro e petróleo não identificam, isoladamente, causa nem direção futura.")
             st.caption(f"WebSocket fresco: {available_live}/{len(RESUMO_FOCUS_ASSETS)} ativos. Perpétuos sintéticos são proxies, não cotações oficiais à vista.")
 
     with cross_col:
         st.markdown("### Leitura cruzada")
-        st.caption("Cripto, FX e a cesta de ações usam a referência diária da exchange (24h); demais classes usam o fechamento disponível. Os contratos perpétuos são proxies sintéticos. O VIX índice não tem feed WebSocket ativo no momento; UVIX não é equivalente ao VIX.")
+        st.caption("Cripto, FX, ações tokenizadas e PBR usam a referência móvel de 24h da exchange; demais classes usam o fechamento disponível. PBR é ADR em USD, não PETR4. Perpétuos são proxies sintéticos. O VIX índice não tem feed WebSocket ativo no momento; UVIX não é equivalente ao VIX.")
         fig = make_subplots(
             rows=4, cols=1, shared_xaxes=False, vertical_spacing=0.10,
             subplot_titles=("Mercados tradicionais · variação %", "Cripto · variação móvel 24h", "Tecnologia · Hyperliquid · variação 24h", "Treasuries · variação em bps"),
         )
-        price_keys = ("SPX", "DXY", "EURUSD", "AUDJPY", "USDJPY", "EWZ", "BRLUSD", "USDTBRL", "GOLD", "BRENT", "WTI", "VIX")
+        price_keys = ("SPX", "DXY", "EURUSD", "AUDJPY", "USDJPY", "EWZ", "PBR", "BRLUSD", "USDTBRL", "GOLD", "BRENT", "WTI", "VIX")
         yield_keys = ("US02Y", "US10Y", "US30Y")
         bar_colors = {"positive": "#20C997", "negative": "#F05D68", "neutral": "#8B98A8"}
 
