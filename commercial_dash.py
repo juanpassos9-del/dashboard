@@ -11261,7 +11261,15 @@ def render_resumo_daily_analysis(calendar_events=None, calendar_today=None):
             age_label = "idade n/d"
         if key == "AUDJPY" and price is not None and not quote.get("is_realtime"):
             source = "Sem WebSocket no motor global"
-        changes[key].update({"source": source, "age_label": age_label, "freshness": freshness_state, "label": label})
+        changes[key].update({
+            "source": source,
+            "age_label": age_label,
+            "freshness": freshness_state,
+            "label": label,
+            "instrument": quote.get("instrument") or quote.get("source_symbol") or key,
+            "market_type": quote.get("market_type") or quote.get("instrument_type") or "mercado à vista/índice",
+            "mapping_note": quote.get("mapping_note") or "",
+        })
 
     available_live = sum(bool((quotes.get(spec["key"]) or {}).get("is_realtime")) for spec in RESUMO_FOCUS_ASSETS)
     spx = changes["SPX"]["pct"]
@@ -11491,6 +11499,43 @@ def render_resumo_daily_analysis(calendar_events=None, calendar_today=None):
     with cross_col:
         st.markdown("### Leitura cruzada")
         st.caption("Cripto, FX, ações tokenizadas e PBR usam a referência móvel de 24h da exchange; demais classes usam o fechamento disponível. PBR é ADR em USD, não PETR4. Perpétuos são proxies sintéticos. O VIX índice não tem feed WebSocket ativo no momento; UVIX não é equivalente ao VIX.")
+        from execution.summary_cross_asset_map import build_cross_asset_figure, build_cross_asset_rows
+
+        cross_asset_classes = (
+            ("Cripto", RESUMO_CRYPTO_KEYS),
+            ("Tecnologia", RESUMO_TECH_KEYS),
+            ("Índices", ("SPX",)),
+            ("FX", ("DXY", "EURUSD", "AUDJPY", "USDJPY")),
+            ("Brasil", ("EWZ", "PBR", "BRLUSD", "USDTBRL")),
+            ("Treasuries", ("US02Y", "US10Y", "US30Y")),
+            ("Commodities", ("GOLD", "BRENT", "WTI")),
+            ("Volatilidade", ("VIX",)),
+        )
+        cross_asset_rows = build_cross_asset_rows(changes, cross_asset_classes)
+        st.markdown("#### Mapa Cross-Asset 3D")
+        available_classes = list(dict.fromkeys(row["class"] for row in cross_asset_rows))
+        map_class = st.selectbox(
+            "Classe no mapa",
+            ["Todas", *available_classes],
+            key="resumo_cross_asset_map_class",
+            label_visibility="collapsed",
+        )
+        if cross_asset_rows:
+            cross_asset_fig = build_cross_asset_figure(cross_asset_rows, map_class)
+            st.plotly_chart(
+                cross_asset_fig,
+                use_container_width=True,
+                config={"displayModeBar": True, "displaylogo": False, "scrollZoom": True},
+                key="resumo_cross_asset_map_3d",
+            )
+            st.caption(
+                "Cada faixa é uma classe; a altura mostra o movimento relativo à mediana absoluta daquela classe, "
+                "com escala mínima por classe (limitado a ±3×), não uma comparação direta entre unidades diferentes. "
+                "Verde = alta; vermelho = queda; cinza = sem variação. "
+                "Passe o cursor para ver variação original, preço, base, fonte, idade e instrumento."
+            )
+        else:
+            st.info("Mapa Cross-Asset aguardando movimentos com referência disponível.")
         fig = make_subplots(
             rows=4, cols=1, shared_xaxes=False, vertical_spacing=0.10,
             subplot_titles=("Mercados tradicionais · variação %", "Cripto · variação móvel 24h", "Tecnologia · Hyperliquid · variação 24h", "Treasuries · variação em bps"),
