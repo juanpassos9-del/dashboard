@@ -91,7 +91,24 @@ def build_cross_asset_figure(
         for index, row in enumerate(members):
             positions[id(row)] = index - center
 
+    x_min = min(positions.values(), default=-1.0) - 0.65
+    x_max = max(positions.values(), default=1.0) + 0.65
+    if x_max - x_min < 3:
+        x_min, x_max = -1.5, 1.5
     traces = []
+    for lane_index, _ in enumerate(classes):
+        traces.append(go.Mesh3d(
+            x=[x_min, x_max, x_max, x_min],
+            y=[lane_index - 0.43, lane_index - 0.43, lane_index + 0.43, lane_index + 0.43],
+            z=[-3.31, -3.31, -3.31, -3.31],
+            i=[0, 0], j=[1, 2], k=[2, 3],
+            color="#17313A" if lane_index % 2 == 0 else "#18232D",
+            opacity=0.56,
+            hoverinfo="skip",
+            showlegend=False,
+            lighting={"ambient": 1, "diffuse": 0, "specular": 0},
+        ))
+
     for direction, color, name in (
         ("alta", "#36D99A", "Alta"),
         ("queda", "#F06470", "Queda"),
@@ -116,7 +133,8 @@ def build_cross_asset_figure(
             marker_x.append(x)
             marker_y.append(y)
             marker_z.append(score)
-            labels.append(str(row["key"]))
+            movement_label = f"{row['movement']:+.2f}%" if row["unit"] == "%" else f"{row['movement']:+.1f} bps"
+            labels.append(f"{row['key']} {movement_label}")
             custom.append([
                 row["label"], row["movement"], row["unit"], row["current"], row["reference"],
                 row["basis"], row["source"], row["age"], row["freshness"], row["market_type"],
@@ -130,7 +148,7 @@ def build_cross_asset_figure(
             traces.append(go.Scatter3d(
                 x=marker_x, y=marker_y, z=marker_z, mode="markers+text",
                 name=name, text=labels, textposition="top center",
-                textfont={"size": 9, "color": "#E8EEF5"},
+                textfont={"size": 8, "color": "#E8EEF5"},
                 marker={"size": 6, "color": color, "line": {"color": "#111923", "width": 1}},
                 customdata=custom,
                 hovertemplate=(
@@ -155,7 +173,7 @@ def build_cross_asset_figure(
         legend={"orientation": "h", "y": 1.02, "x": 0.02},
         scene={
             "bgcolor": "rgba(0,0,0,0)",
-            "xaxis": {"title": "Ativos na classe", "showticklabels": False, "showbackground": True, "backgroundcolor": "#101720", "gridcolor": "#26313e", "zerolinecolor": "#526174"},
+            "xaxis": {"title": "Ativos na classe", "range": [x_min, x_max], "showticklabels": False, "showbackground": True, "backgroundcolor": "#101720", "gridcolor": "#26313e", "zerolinecolor": "#526174"},
             "yaxis": {"title": "Classe", "tickmode": "array", "tickvals": list(range(len(classes))), "ticktext": classes, "showbackground": True, "backgroundcolor": "#0d1219", "gridcolor": "#26313e", "zerolinecolor": "#526174"},
             "zaxis": {"title": "Movimento relativo à classe", "range": [-3.35, 3.35], "tickvals": [-3, -2, -1, 0, 1, 2, 3], "ticktext": ["-3×", "-2×", "-1×", "0", "+1×", "+2×", "+3×"], "showbackground": True, "backgroundcolor": "#101720", "gridcolor": "#26313e", "zerolinecolor": "#728096"},
             "camera": {"eye": {"x": 1.65, "y": 1.65, "z": 1.15}},
