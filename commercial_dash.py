@@ -18021,7 +18021,7 @@ with st.sidebar:
         _clear_auth_session()
         _auth_rerun()
     st.markdown("### 🧭 Navegação")
-    all_pages = ["📊 Resumo", "📉 Terminal de Trading", "🇧🇷 Terminal B3", "Gama", "🌎 Terminal Global", "FX COMMAND CENTER", "MONITOR MACRO", "🇧🇷 MONITOR BR", "RENDAFIXABR", "Crypto Terminal", "CRIPTODASH", "📺 Terminal Bloomberg", "📰 Market Report", "Market Moving", "WATCHLIST", "WATCHLIST QUANT", "📊 Gráficos Avançados", "⚖️ Painel de Correlação", "🛡️ Gestão de Risco", "⚙️ Painel de Controle"]
+    all_pages = ["📊 Resumo", "📉 Terminal de Trading", "🇧🇷 Terminal B3", "Gama", "🌎 Terminal Global", "FX COMMAND CENTER", "MONITOR MACRO", "🇧🇷 MONITOR BR", "RENDAFIXABR", "Crypto Terminal", "CRIPTODASH", "📺 Terminal Bloomberg", "📰 Market Report", "Market Moving", "WATCHLIST", "WATCHLIST QUANT", "Volatilidade", "📊 Gráficos Avançados", "⚖️ Painel de Correlação", "🛡️ Gestão de Risco", "⚙️ Painel de Controle"]
     allowed_pages = pages_for_user(_auth_user_email(auth_user), all_pages)
     default_page = "📊 Resumo" if "📊 Resumo" in allowed_pages else "🌎 Terminal Global" if "🌎 Terminal Global" in allowed_pages else allowed_pages[0]
     nav_key = "main_page_navigation"
@@ -18039,7 +18039,7 @@ with st.sidebar:
             "📰 Market Report", "Market Moving",
         ],
         "ANÁLISE": [
-            "WATCHLIST", "WATCHLIST QUANT", "📊 Gráficos Avançados",
+            "WATCHLIST", "WATCHLIST QUANT", "Volatilidade", "📊 Gráficos Avançados",
             "⚖️ Painel de Correlação",
         ],
         "GESTÃO": ["Gama", "🛡️ Gestão de Risco", "⚙️ Painel de Controle"],
@@ -18144,6 +18144,9 @@ elif page == "WATCHLIST":
     pagina_watchlist()
 elif page == "WATCHLIST QUANT":
     pagina_watchlist_quant()
+elif page == "Volatilidade":
+    from execution.volatility_page import pagina_volatilidade
+    pagina_volatilidade()
 elif page == "📊 Gráficos Avançados":
     pagina_graficos()
 elif page == "⚖️ Painel de Correlação":

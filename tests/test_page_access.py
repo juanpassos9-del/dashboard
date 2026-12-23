@@ -15,6 +15,7 @@ ALL_PAGES = [
     "📰 Market Report",
     "WATCHLIST",
     "WATCHLIST QUANT",
+    "Volatilidade",
     "📊 Gráficos Avançados",
     "⚖️ Painel de Correlação",
     "🛡️ Gestão de Risco",
