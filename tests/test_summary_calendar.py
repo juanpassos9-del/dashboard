@@ -2,6 +2,7 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from execution.summary_calendar import (
+    apply_summary_calendar_scenario_history,
     filter_summary_calendar_events,
     find_next_summary_event,
     next_important_summary_calendar_events,
@@ -11,6 +12,8 @@ from execution.summary_calendar import (
     summary_calendar_has_actual,
     summary_calendar_impact,
     summary_day_calendar_brief,
+    merge_summary_calendar_updates,
+    update_summary_calendar_scenario_history,
 )
 
 
@@ -165,3 +168,84 @@ def test_day_brief_caps_each_phase_and_reports_hidden_events():
 
 def test_zero_is_a_valid_released_calendar_value():
     assert summary_calendar_has_actual({"actual": 0})
+
+
+def test_live_calendar_update_fills_actual_and_preserves_known_value_on_placeholder():
+    cached = [{
+        "date": "2026-12-18", "time": "08:30", "currency": "USD",
+        "impact": "HIGH", "event": "CPI", "actual": "---", "forecast": "3.2%",
+    }]
+    live = [{
+        "date": "2026-12-18", "time": "08:30", "currency": "USD",
+        "impact": "HIGH", "event": "CPI", "actual": "3.1%", "forecast": "3.2%", "source": "Investing.com",
+    }]
+
+    updated = merge_summary_calendar_updates(cached, live, refreshed_at="2026-12-18T08:32:00-03:00")
+    placeholder = merge_summary_calendar_updates(updated, [{**live[0], "actual": "---"}], refreshed_at="2026-12-18T08:33:00-03:00")
+
+    assert updated[0]["actual"] == "3.1%"
+    assert updated[0]["summary_refreshed_at"] == "2026-12-18T08:32:00-03:00"
+    assert placeholder[0]["actual"] == "3.1%"
+
+
+def test_scenario_history_keeps_pre_event_snapshot_and_attaches_realized_branch():
+    event = {
+        "date": "2026-12-18", "time": "08:30", "currency": "USD", "event": "CPI",
+        "forecast": "3.2%", "previous": "3.3%", "actual": "---",
+    }
+    pre_reading = {
+        "surprise_label": "projecao abaixo", "macro_shock": "desinflacionario / dovish",
+        "risk_classification": "Risk-on moderado", "asset_impacts": {"DXY": "tende a cair"},
+        "operational_summary": "CPI projetado abaixo do anterior.",
+    }
+    post_reading = {
+        "surprise_label": "acima", "macro_shock": "inflacionario / hawkish",
+        "risk_classification": "Risk-off moderado", "asset_impacts": {"DXY": "tende a subir"},
+        "operational_summary": "CPI veio acima do consenso.",
+    }
+
+    history, changed = update_summary_calendar_scenario_history([], event, pre_reading, stage="pre", captured_at="2026-12-18T08:00:00-03:00")
+    released = {**event, "actual": "3.4%"}
+    history, post_changed = update_summary_calendar_scenario_history(history, released, post_reading, stage="post", captured_at="2026-12-18T08:31:00-03:00")
+    history, unchanged = update_summary_calendar_scenario_history(history, released, post_reading, stage="post", captured_at="2026-12-18T08:32:00-03:00")
+
+    assert changed and post_changed and not unchanged
+    assert len(history) == 1
+    assert history[0]["pre"]["asset_impacts"]["DXY"] == "tende a cair"
+    assert history[0]["post"]["asset_impacts"]["DXY"] == "tende a subir"
+    assert history[0]["post"]["actual"] == "3.4%"
+
+
+def test_scenario_history_matches_translated_event_name_when_time_and_currency_are_unique():
+    cached_event = {
+        "date": "2026-12-18", "time": "08:30", "currency": "USD", "event": "US CPI YoY",
+        "forecast": "3.2%", "previous": "3.3%", "actual": "---",
+    }
+    live_event = {**cached_event, "event": "Consumer Price Index y/y", "actual": "3.4%"}
+    reading = {"asset_impacts": {"DXY": "tende a subir"}, "surprise_label": "acima"}
+
+    history, _ = update_summary_calendar_scenario_history([], cached_event, reading, stage="pre", captured_at="2026-12-18T08:00:00-03:00")
+    history, changed = update_summary_calendar_scenario_history(history, live_event, reading, stage="post", captured_at="2026-12-18T08:31:00-03:00")
+
+    assert changed
+    assert len(history) == 1
+    assert history[0]["pre"]["forecast"] == "3.2%"
+    assert history[0]["post"]["actual"] == "3.4%"
+
+
+def test_calendar_reuses_persisted_actual_when_live_cache_has_not_updated_yet():
+    stale = [{
+        "date": "2026-12-18", "time": "08:30", "currency": "USD", "event": "CPI",
+        "actual": "---", "forecast": "3.2%", "previous": "3.3%",
+    }]
+    history = [{
+        "event_id": "2026-12-18|08:30|USD|cpi", "date": "2026-12-18", "time": "08:30", "currency": "USD",
+        "event": "CPI", "post": {"actual": "3.1%", "forecast": "3.2%", "previous": "3.3%", "source": "Investing.com", "captured_at": "2026-12-18T08:32:00-03:00"},
+    }]
+
+    restored = apply_summary_calendar_scenario_history(stale, history)
+
+    assert restored[0]["actual"] == "3.1%"
+    assert restored[0]["summary_actual_from_history"] is True
+    assert restored[0]["summary_refreshed_at"] == "2026-12-18T08:32:00-03:00"
+    assert stale[0]["actual"] == "---"

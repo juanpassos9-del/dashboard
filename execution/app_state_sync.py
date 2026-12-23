@@ -34,6 +34,7 @@ APP_STATE_ALLOWED_KEYS = {
     "market_news_feed",
     "monitor_br_vintages",
     "risk_manual_trades",
+    "summary_calendar_scenario_history",
 }
 
 

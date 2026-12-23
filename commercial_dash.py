@@ -143,6 +143,7 @@ APP_STATE_ALLOWED_KEYS = {
     "monitor_br_vintages",
     "regime_juros",
     "risk_manual_trades",
+    "summary_calendar_scenario_history",
 }
 
 
@@ -11016,14 +11017,28 @@ def _resumo_focus_snapshot():
 def _render_resumo_day_calendar_brief(events, today, now, global_data):
     from execution.macro_calendar_ai import interpret_event
 
+    history_state_key = "resumo_calendar_scenario_history"
+    scenario_history = st.session_state.get(history_state_key)
+    if not isinstance(scenario_history, list):
+        try:
+            stored_history = fetch_app_state_cached("summary_calendar_scenario_history")
+        except Exception:
+            stored_history = None
+        scenario_history = stored_history if isinstance(stored_history, list) else []
+        st.session_state[history_state_key] = scenario_history
+
     try:
         from execution.summary_calendar import (
+            apply_summary_calendar_scenario_history,
             summary_calendar_country,
+            summary_calendar_event_id,
             summary_calendar_has_actual,
             summary_calendar_impact,
             summary_day_calendar_brief,
+            update_summary_calendar_scenario_history,
         )
 
+        events = apply_summary_calendar_scenario_history(events, scenario_history)
         rows, counts = summary_day_calendar_brief(events, today, now)
     except (ImportError, AttributeError):
         def summary_calendar_country(event):
@@ -11090,6 +11105,22 @@ def _render_resumo_day_calendar_brief(events, today, now, global_data):
         st.caption("Nenhum evento de alto ou médio impacto listado para hoje.")
         return
 
+    history_changed = False
+    captured_at = now.isoformat(timespec="seconds")
+
+    def capture_scenario(event, reading, stage):
+        nonlocal scenario_history, history_changed
+        if not reading or not reading.get("asset_impacts"):
+            return
+        scenario_history, changed = update_summary_calendar_scenario_history(
+            scenario_history,
+            event,
+            reading,
+            stage=stage,
+            captured_at=captured_at,
+        )
+        history_changed = history_changed or changed
+
     def field(event, *keys, default="—"):
         for key in keys:
             value = event.get(key)
@@ -11134,6 +11165,12 @@ def _render_resumo_day_calendar_brief(events, today, now, global_data):
             for name, (label, tone) in scenarios
         ) + "</div>"
 
+    def scenario_section(title, reading):
+        chips = scenario_chips(reading)
+        if not chips:
+            return ""
+        return f"<small class='resumo-day-cal-scenario-title'>{html.escape(title)}</small>{chips}"
+
     cards = []
     for row in rows:
         event = row["event"]
@@ -11153,38 +11190,68 @@ def _render_resumo_day_calendar_brief(events, today, now, global_data):
                 reading = interpret_event(event, global_data=global_data)
             except Exception:
                 reading = {}
+            capture_scenario(event, reading, "post")
             surprise = str(reading.get("surprise_label") or "comparação indisponível")
-            if forecast != "—":
-                result_text = f"Surpresa vs consenso: {surprise} · atual {actual} / consenso {forecast}"
-            elif previous != "—":
-                result_text = f"Resultado vs anterior: {surprise} · atual {actual} / anterior {previous}; consenso n/d"
-            else:
-                result_text = f"Atual {actual} · sem consenso/anterior para medir surpresa"
-            scenario_title = "IMPACTO ESTIMADO · CONDICIONAL"
-            chips = scenario_chips(reading)
+            source = field(event, "source", "fonte", default="Fonte não informada")
+            refreshed_at = field(event, "summary_refreshed_at", default="")
+            refreshed_label = ""
+            if refreshed_at:
+                try:
+                    refreshed_dt = datetime.fromisoformat(refreshed_at.replace("Z", "+00:00"))
+                    if refreshed_dt.tzinfo is None:
+                        refreshed_dt = refreshed_dt.replace(tzinfo=now.tzinfo)
+                    refreshed_label = f" · consultado {refreshed_dt.astimezone(now.tzinfo).strftime('%H:%M')} BRT"
+                except (TypeError, ValueError):
+                    refreshed_label = ""
+            result_html = (
+                "<div class='resumo-day-cal-outcome'>"
+                f"<span class='actual'><small>ATUAL</small><b>{html.escape(actual)}</b></span>"
+                f"<span><small>CONSENSO</small><b>{html.escape(forecast)}</b></span>"
+                f"<span><small>ANTERIOR</small><b>{html.escape(previous)}</b></span>"
+                f"<strong>SURPRESA · {html.escape(surprise)}</strong></div>"
+                f"<small class='resumo-day-cal-source'>{html.escape(source)}{html.escape(refreshed_label)}</small>"
+            )
+            entry = next((item for item in scenario_history if item.get("event_id") == summary_calendar_event_id(event)), {})
+            pre_reading = entry.get("pre") if isinstance(entry, dict) else None
+            scenario_html = scenario_section("ANTES · CENÁRIO CONDICIONAL", pre_reading or {})
+            scenario_html += scenario_section("APÓS · RAMO DO DADO REAL", reading)
+            if not pre_reading:
+                scenario_html = scenario_section("APÓS · RAMO DO DADO REAL", reading)
+                scenario_html += "<small class='resumo-day-cal-scenario-missing'>Pré-evento não registrado para este evento.</small>"
         elif row["phase"] == "upcoming":
-            result_text = f"Em breve · consenso {forecast} · anterior {previous} · surpresa só após divulgação do Atual"
+            result_html = (
+                f"<small class='resumo-day-cal-result'>Em breve · consenso {html.escape(forecast)} · "
+                f"anterior {html.escape(previous)} · aguardando dado real</small>"
+            )
             try:
                 reading = interpret_event(event, global_data=global_data) if forecast != "—" and previous != "—" else {}
             except Exception:
                 reading = {}
-            scenario_title = "VIÉS DO CONSENSO VS. ANTERIOR · NÃO É PREVISÃO"
-            chips = scenario_chips(reading)
+            capture_scenario(event, reading, "pre")
+            scenario_html = scenario_section("ANTES · CENÁRIO CONDICIONAL", reading)
         else:
-            result_text = f"Horário passou, mas o realizado não chegou ao feed · surpresa n/d · consenso {forecast}"
-            scenario_title, chips = "", ""
+            result_html = (
+                f"<small class='resumo-day-cal-result'>Horário passou · dado atual aguardando feed · "
+                f"consenso {html.escape(forecast)}</small>"
+            )
+            scenario_html = "<small class='resumo-day-cal-scenario-missing'>Pós-evento aguardando valor real para selecionar o cenário.</small>"
 
-        scenario_html = (
-            f"<small class='resumo-day-cal-scenario-title'>{html.escape(scenario_title)}</small>{chips}"
-            if chips and scenario_title else ""
-        )
         cards.append(
             "<article class='resumo-day-cal-event'>"
             f"<div class='resumo-day-cal-meta'><span class='resumo-day-cal-state {status_class}'>{html.escape(row['state'])}</span>"
             f"<span>{html.escape(time_label)} · {html.escape(currency)} · {impact_label}</span></div>"
-            f"<b>{html.escape(label)}</b><small class='resumo-day-cal-result'>{html.escape(result_text)}</small>"
+            f"<b>{html.escape(label)}</b>{result_html}"
             f"{scenario_html}</article>"
         )
+
+    if history_changed:
+        st.session_state[history_state_key] = scenario_history
+        try:
+            saved, error = sync_app_state_value("summary_calendar_scenario_history", scenario_history)
+            if not saved:
+                print(f"[WARN] Summary calendar scenario history not persisted: {error}")
+        except Exception as exc:
+            print(f"[WARN] Summary calendar scenario history not persisted: {exc}")
 
     hidden = counts["hidden"]
     st.markdown("""
@@ -11195,7 +11262,16 @@ def _render_resumo_day_calendar_brief(events, today, now, global_data):
       .resumo-day-cal-state.released{color:#48c9a0}.resumo-day-cal-state.upcoming{color:#58b9df}.resumo-day-cal-state.pending{color:#f0bd58}
       .resumo-day-cal-event>b{display:block;color:#e8eef5;font-size:.64rem;line-height:1.25;margin-top:2px}
       .resumo-day-cal-result{display:block;color:#aab6c4;font-size:.53rem;line-height:1.3;margin-top:2px}
+      .resumo-day-cal-outcome{display:flex;flex-wrap:wrap;align-items:stretch;gap:4px;margin-top:4px}
+      .resumo-day-cal-outcome>span{display:flex;align-items:center;gap:4px;background:#121b25;border:1px solid #263442;padding:2px 5px}
+      .resumo-day-cal-outcome>span.actual{border-color:#2c8b68;background:#10251f}
+      .resumo-day-cal-outcome>span small{font-size:.43rem;color:#9aa9b9;font-weight:800}
+      .resumo-day-cal-outcome>span b{font-size:.56rem;color:#f0f4f8}
+      .resumo-day-cal-outcome>span.actual b{font-size:.68rem;color:#f5fff9}
+      .resumo-day-cal-outcome>strong{align-self:center;color:#f0bd58;font-size:.49rem}
+      .resumo-day-cal-source{display:block;color:#7f8d9d;font-size:.44rem;margin-top:2px}
       .resumo-day-cal-scenario-title{display:block;color:#8190a2;font-size:.46rem;font-weight:800;margin-top:4px}
+      .resumo-day-cal-scenario-missing{display:block;color:#8996a6;font-size:.47rem;margin-top:3px}
       .resumo-day-cal-scenarios{display:flex;flex-wrap:wrap;gap:4px;margin-top:3px}
       .resumo-day-cal-scenarios span{font-size:.48rem;color:#bac5d1;background:#141c25;padding:2px 4px;border-left:2px solid #f4c95d}
       .resumo-day-cal-scenarios span.up{border-color:#28c58a}.resumo-day-cal-scenarios span.down{border-color:#f05d68}
@@ -12412,7 +12488,8 @@ def pagina_resumo():
 
     st.title("Resumo")
     st.caption("Visão consolidada do mercado · fontes, horário e natureza dos dados identificados")
-    if st.button("↻ Atualizar resumo", key="resumo_refresh", help="Limpa os caches curtos do resumo"):
+    if st.button("↻ Atualizar resumo", key="resumo_refresh", help="Atualiza o Resumo e consulta o calendário econômico ao vivo"):
+        st.session_state["resumo_force_calendar_refresh"] = True
         fetch_app_state_cached.clear()
         get_macro_news_hub_cached.clear()
         load_bloomberg_news_feed.clear()
@@ -12434,10 +12511,21 @@ def pagina_resumo():
     if isinstance(events, dict):
         events = events.get("events") or events.get("value") or []
     _, calendar_week, _, _ = split_summary_calendar_events(events, today)
-    if not calendar_week:
-        live_events = fetch_investing_calendar_live() or []
+    force_calendar_refresh = bool(st.session_state.pop("resumo_force_calendar_refresh", False))
+    if force_calendar_refresh or not calendar_week:
+        if force_calendar_refresh:
+            with st.spinner("Consultando o calendário econômico e os dados realizados..."):
+                live_events = fetch_investing_calendar_live() or []
+        else:
+            live_events = fetch_investing_calendar_live() or []
         if live_events:
-            events = live_events
+            from execution.summary_calendar import merge_summary_calendar_updates
+
+            refreshed_at = datetime.now(ZoneInfo("America/Sao_Paulo")).isoformat(timespec="seconds")
+            events = merge_summary_calendar_updates(events, live_events, refreshed_at=refreshed_at)
+            st.session_state["resumo_calendar_last_refresh"] = refreshed_at
+        elif force_calendar_refresh:
+            st.warning("O feed ao vivo do calendário não respondeu nesta atualização; os últimos dados disponíveis foram mantidos.")
 
     render_resumo_daily_analysis(events, today)
     calendar_col, yield_curve_col = st.columns([1.15, 0.85], gap="medium")

@@ -194,6 +194,194 @@ def summary_calendar_has_actual(event: dict[str, Any]) -> bool:
     }
 
 
+def _calendar_identity_parts(event: dict[str, Any]) -> tuple[str, str, str, str]:
+    raw_date = str(event.get("date") or event.get("Date") or event.get("data") or event.get("datetime") or "")
+    date_value = raw_date[:10]
+    raw_time = str(event.get("time") or event.get("Hora") or "")[:5]
+    if not raw_time and len(raw_date) >= 16:
+        raw_time = raw_date[11:16]
+    currency = summary_calendar_country(event)[0]
+    raw_name = str(event.get("event") or event.get("Evento") or event.get("name") or event.get("title") or "")
+    name = unicodedata.normalize("NFKD", raw_name).encode("ascii", "ignore").decode().casefold()
+    name = " ".join("".join(char if char.isalnum() else " " for char in name).split())
+    return date_value, raw_time, currency, name
+
+
+def summary_calendar_event_id(event: dict[str, Any]) -> str:
+    """Stable identity shared by cached and live versions of one event."""
+    return "|".join(_calendar_identity_parts(event))
+
+
+def _calendar_value(event: dict[str, Any], *keys: str, default: str = "—") -> str:
+    for key in keys:
+        value = event.get(key)
+        if value is not None and str(value).strip().casefold() not in {"", "---", "--", "—", "-", "n/a", "na", "none", "null"}:
+            return str(value).strip()
+    return default
+
+
+def merge_summary_calendar_updates(
+    cached_events: list[dict[str, Any]] | None,
+    live_events: list[dict[str, Any]] | None,
+    *,
+    refreshed_at: str,
+) -> list[dict[str, Any]]:
+    """Overlay fresh Investing values without erasing known results with placeholders."""
+    merged = [dict(event) for event in cached_events or [] if isinstance(event, dict)]
+    exact_index = {summary_calendar_event_id(event): index for index, event in enumerate(merged)}
+    core_indices: dict[tuple[str, str, str], list[int]] = {}
+    for index, event in enumerate(merged):
+        date_value, time_value, currency, _ = _calendar_identity_parts(event)
+        core_indices.setdefault((date_value, time_value, currency), []).append(index)
+
+    for live_event in live_events or []:
+        if not isinstance(live_event, dict):
+            continue
+        identity = summary_calendar_event_id(live_event)
+        index = exact_index.get(identity)
+        date_value, time_value, currency, _ = _calendar_identity_parts(live_event)
+        if index is None:
+            candidates = core_indices.get((date_value, time_value, currency), [])
+            if len(candidates) == 1:
+                index = candidates[0]
+
+        incoming = dict(live_event)
+        incoming["summary_refreshed_at"] = refreshed_at
+        if index is None:
+            exact_index[identity] = len(merged)
+            core_indices.setdefault((date_value, time_value, currency), []).append(len(merged))
+            merged.append(incoming)
+            continue
+
+        target = dict(merged[index])
+        for key, value in incoming.items():
+            if value is None:
+                continue
+            if key in {"actual", "Atual", "realizado"} and not summary_calendar_has_actual({"actual": value}):
+                continue
+            if key in {"forecast", "consensus", "consenso", "previous", "Anterior"}:
+                if str(value).strip().casefold() in {"", "---", "--", "—", "-", "n/a", "na", "none", "null"}:
+                    continue
+            target[key] = value
+        merged[index] = target
+        exact_index[summary_calendar_event_id(target)] = index
+    return merged
+
+
+def update_summary_calendar_scenario_history(
+    history: list[dict[str, Any]] | None,
+    event: dict[str, Any],
+    reading: dict[str, Any],
+    *,
+    stage: str,
+    captured_at: str,
+    limit: int = 500,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Keep the first stable pre-release view and the first realized-data view."""
+    if stage not in {"pre", "post"}:
+        raise ValueError("stage must be 'pre' or 'post'")
+    rows = [dict(item) for item in history or [] if isinstance(item, dict)]
+    event_id = summary_calendar_event_id(event)
+    index = next((i for i, item in enumerate(rows) if item.get("event_id") == event_id), None)
+    if index is None:
+        date_value, time_value, currency, _ = _calendar_identity_parts(event)
+        core_matches = [
+            i for i, item in enumerate(rows)
+            if (str(item.get("date") or ""), str(item.get("time") or ""), str(item.get("currency") or ""))
+            == (date_value, time_value, currency)
+        ]
+        if len(core_matches) == 1:
+            index = core_matches[0]
+    row = rows[index] if index is not None else {
+        "event_id": event_id,
+        "date": _calendar_identity_parts(event)[0],
+        "time": _calendar_identity_parts(event)[1],
+        "currency": _calendar_identity_parts(event)[2],
+        "event": _calendar_value(event, "event", "Evento", "name", default="Evento"),
+    }
+    identity_changed = row.get("event_id") != event_id
+    row["event_id"] = event_id
+    row["event"] = _calendar_value(event, "event", "Evento", "name", default=row.get("event", "Evento"))
+    existing = row.get(stage)
+    candidate = {
+        "captured_at": captured_at,
+        "forecast": _calendar_value(event, "forecast", "consensus", "consenso", "Previsão", "Projeção"),
+        "previous": _calendar_value(event, "previous", "Anterior"),
+        "surprise_label": str(reading.get("surprise_label") or "—"),
+        "macro_shock": str(reading.get("macro_shock") or "Neutro"),
+        "risk_classification": str(reading.get("risk_classification") or "Neutro"),
+        "asset_impacts": dict(reading.get("asset_impacts") or {}),
+        "operational_summary": str(reading.get("operational_summary") or ""),
+    }
+    if stage == "post":
+        candidate["actual"] = _calendar_value(event, "actual", "Atual", "realizado")
+        candidate["source"] = _calendar_value(event, "source", "fonte", default="")
+        candidate["data_refreshed_at"] = _calendar_value(
+            event,
+            "summary_refreshed_at",
+            default=(existing.get("data_refreshed_at") or existing.get("captured_at") or captured_at)
+            if isinstance(existing, dict) else captured_at,
+        )
+
+    if stage == "pre" and isinstance(existing, dict):
+        if identity_changed:
+            rows[index] = row
+            return rows, True
+        return rows, False
+    comparable = {key: value for key, value in candidate.items() if key != "captured_at"}
+    if isinstance(existing, dict) and {key: value for key, value in existing.items() if key != "captured_at"} == comparable:
+        if identity_changed:
+            rows[index] = row
+            return rows, True
+        return rows, False
+    row[stage] = candidate
+    if index is None:
+        rows.append(row)
+    else:
+        rows[index] = row
+    max_rows = max(1, int(limit))
+    return rows[-max_rows:], True
+
+
+def apply_summary_calendar_scenario_history(
+    events: list[dict[str, Any]] | None,
+    history: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """Restore a previously observed actual value when the current feed is stale."""
+    merged = [dict(event) for event in events or [] if isinstance(event, dict)]
+    valid_history = [item for item in history or [] if isinstance(item, dict)]
+    for index, event in enumerate(merged):
+        if summary_calendar_has_actual(event):
+            continue
+        event_id = summary_calendar_event_id(event)
+        match = next((item for item in valid_history if item.get("event_id") == event_id), None)
+        if match is None:
+            date_value, time_value, currency, _ = _calendar_identity_parts(event)
+            candidates = [
+                item for item in valid_history
+                if (str(item.get("date") or ""), str(item.get("time") or ""), str(item.get("currency") or ""))
+                == (date_value, time_value, currency)
+            ]
+            match = candidates[0] if len(candidates) == 1 else None
+        post = match.get("post") if isinstance(match, dict) else None
+        if not isinstance(post, dict) or not summary_calendar_has_actual({"actual": post.get("actual")}):
+            continue
+        restored = dict(event)
+        restored["actual"] = post["actual"]
+        if not summary_calendar_has_actual(restored):
+            continue
+        if not summary_calendar_has_actual({"actual": restored.get("forecast")}) and post.get("forecast"):
+            restored["forecast"] = post["forecast"]
+        if not summary_calendar_has_actual({"actual": restored.get("previous")}) and post.get("previous"):
+            restored["previous"] = post["previous"]
+        restored["summary_refreshed_at"] = post.get("data_refreshed_at") or post.get("captured_at") or ""
+        restored["summary_actual_from_history"] = True
+        if post.get("source"):
+            restored["source"] = post["source"]
+        merged[index] = restored
+    return merged
+
+
 def summary_day_calendar_brief(
     events: list[dict[str, Any]] | None,
     today: date,
