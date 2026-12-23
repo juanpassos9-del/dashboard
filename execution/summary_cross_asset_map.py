@@ -8,12 +8,6 @@ from typing import Any, Iterable, Mapping
 import unicodedata
 
 
-_CLASS_LANE_COLORS = (
-    "#176079", "#2A557A", "#4A4778", "#684760",
-    "#70572B", "#28634F", "#6A4148", "#405B70",
-)
-
-
 def build_cross_asset_rows(
     changes: Mapping[str, Mapping[str, Any]],
     class_lanes: Iterable[tuple[str, Iterable[str]]],
@@ -102,19 +96,6 @@ def build_cross_asset_figure(
     if x_max - x_min < 3:
         x_min, x_max = -1.5, 1.5
     traces = []
-    for lane_index, _ in enumerate(classes):
-        traces.append(go.Mesh3d(
-            x=[x_min, x_max, x_max, x_min],
-            y=[lane_index - 0.43, lane_index - 0.43, lane_index + 0.43, lane_index + 0.43],
-            z=[-3.31, -3.31, -3.31, -3.31],
-            i=[0, 0], j=[1, 2], k=[2, 3],
-            color=_CLASS_LANE_COLORS[lane_index % len(_CLASS_LANE_COLORS)],
-            opacity=0.72,
-            hoverinfo="skip",
-            showlegend=False,
-            lighting={"ambient": 1, "diffuse": 0, "specular": 0},
-        ))
-
     for direction, color, name in (
         ("alta", "#36D99A", "Alta"),
         ("queda", "#F06470", "Queda"),

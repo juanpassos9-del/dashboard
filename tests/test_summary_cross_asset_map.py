@@ -56,10 +56,8 @@ def test_cross_asset_figure_is_interactive_and_class_filterable():
     assert fig.layout.uirevision == "resumo-cross-asset-map"
     assert any("Bitcoin" in str(trace.customdata) for trace in fig.data if trace.customdata is not None)
     assert any("BTC +2.00%" in text for trace in fig.data for text in (trace.text or ()))
-    assert sum(trace.type == "mesh3d" for trace in fig.data) == 1
-    lane = next(trace for trace in fig.data if trace.type == "mesh3d")
-    assert lane.opacity >= 0.7
     assert fig.layout.scene.yaxis.tickfont.color == "#F4F7FB"
+    assert not any(trace.type == "mesh3d" for trace in fig.data)
 
 
 def test_cross_asset_figure_keeps_treasury_change_in_basis_points_on_visible_label():
