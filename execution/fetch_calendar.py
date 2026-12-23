@@ -1,4 +1,5 @@
 import json
+import math
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -166,6 +167,89 @@ def _fetch_investing_calendar(date_from=None, date_to=None, country_ids=None):
         raise last_error or RuntimeError("Investing.com indisponivel.")
 
     return _parse_investing_calendar(payload_json)
+
+
+def _format_biquote_calendar_value(value, unit="", multiplier="", digits=2):
+    if value is None or isinstance(value, str) and not value.strip():
+        return "---"
+    try:
+        number = float(value)
+        if not math.isfinite(number):
+            return "---"
+    except (TypeError, ValueError, OverflowError):
+        return str(value).strip()
+
+    try:
+        precision = min(6, max(0, int(digits)))
+    except (TypeError, ValueError, OverflowError):
+        precision = 2
+    rendered = f"{number:.{precision}f}".replace(".", ",")
+    multiplier_suffix = {
+        "thousands": "K",
+        "millions": "M",
+        "billions": "B",
+    }.get(str(multiplier or "").strip().casefold())
+    if multiplier_suffix:
+        return f"{rendered}{multiplier_suffix}"
+    if str(unit or "").strip().casefold() == "percent":
+        return f"{rendered}%"
+    return rendered
+
+
+def _parse_biquote_calendar(payload):
+    """Normalize biquote's documented calendar schema to the dashboard shape."""
+    if isinstance(payload, dict):
+        payload = payload.get("events") or payload.get("value") or []
+    if not isinstance(payload, list):
+        raise ValueError("Resposta inesperada do calendario biquote.")
+
+    events = []
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        raw_time = str(item.get("time") or "").strip()
+        try:
+            event_dt = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
+            if event_dt.tzinfo is None:
+                event_dt = event_dt.replace(tzinfo=ZoneInfo("UTC"))
+            local_dt = event_dt.astimezone(ZoneInfo("America/Sao_Paulo"))
+        except ValueError:
+            continue
+
+        unit = str(item.get("unit") or "")
+        multiplier = str(item.get("multiplier") or "")
+        digits = item.get("digits", 2)
+        events.append({
+            "date": local_dt.strftime("%Y-%m-%d"),
+            "time": local_dt.strftime("%H:%M") if str(item.get("timeMode") or "exact").casefold() == "exact" else "",
+            "currency": str(item.get("currency") or item.get("countryCode") or "???").upper(),
+            "country": str(item.get("countryCode") or ""),
+            "event": str(item.get("name") or "Evento"),
+            "impact": str(item.get("importance") or "low").upper(),
+            "actual": _format_biquote_calendar_value(item.get("actual"), unit, multiplier, digits),
+            "forecast": _format_biquote_calendar_value(item.get("forecast"), unit, multiplier, digits),
+            "previous": _format_biquote_calendar_value(item.get("previous"), unit, multiplier, digits),
+            "source": "biquote",
+            "source_url": str(item.get("sourceUrl") or ""),
+            "provider_event_id": str(item.get("id") or ""),
+            "unit": unit,
+            "multiplier": multiplier,
+            "digits": digits,
+            "time_mode": str(item.get("timeMode") or "exact"),
+        })
+    events.sort(key=lambda item: (item["date"], item["time"] or "99:99", item["currency"], item["event"]))
+    return events
+
+
+def _fetch_biquote_calendar():
+    """Fetch public calendar observations as a documented fallback to Investing."""
+    response = requests.get(
+        "https://biquote.io/api/calendar",
+        params={"countries": "US,BR", "limit": 500},
+        timeout=15,
+    )
+    response.raise_for_status()
+    return _parse_biquote_calendar(response.json())
 
 
 def fetch_investing_calendar_range(date_from, date_to):

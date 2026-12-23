@@ -1,6 +1,7 @@
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
+from execution.fetch_calendar import _parse_biquote_calendar
 from execution.summary_calendar import (
     apply_summary_calendar_scenario_history,
     filter_summary_calendar_events,
@@ -186,6 +187,50 @@ def test_live_calendar_update_fills_actual_and_preserves_known_value_on_placehol
     assert updated[0]["actual"] == "3.1%"
     assert updated[0]["summary_refreshed_at"] == "2026-12-18T08:32:00-03:00"
     assert placeholder[0]["actual"] == "3.1%"
+
+
+def test_biquote_calendar_values_are_normalized_to_sao_paulo_and_keep_zero():
+    events = _parse_biquote_calendar([{
+        "id": "a:123",
+        "time": "2026-12-23T13:30:00Z",
+        "currency": "USD",
+        "countryCode": "US",
+        "name": "Core PCE Price Index m/m",
+        "importance": "high",
+        "actual": 0,
+        "forecast": 0.2,
+        "previous": 0.3,
+        "unit": "percent",
+        "multiplier": "none",
+        "digits": 1,
+        "timeMode": "exact",
+        "sourceUrl": "https://bea.gov/",
+    }])
+
+    assert len(events) == 1
+    assert events[0]["date"] == "2026-12-23"
+    assert events[0]["time"] == "10:30"
+    assert events[0]["actual"] == "0,0%"
+    assert events[0]["forecast"] == "0,2%"
+    assert events[0]["source"] == "biquote"
+    assert events[0]["source_url"] == "https://bea.gov/"
+
+
+def test_calendar_merge_matches_same_event_when_provider_time_is_missing():
+    cached = [{
+        "date": "2026-12-23", "time": "10:30", "currency": "USD",
+        "event": "Core PCE Price Index m/m", "actual": "---", "forecast": "0.3%",
+    }]
+    live = [{
+        "date": "2026-12-23", "time": "", "currency": "USD",
+        "event": "Core PCE Price Index m/m", "actual": "0,2%", "forecast": "0,3%",
+        "source": "biquote",
+    }]
+
+    updated = merge_summary_calendar_updates(cached, live, refreshed_at="2026-12-23T10:31:00-03:00")
+
+    assert len(updated) == 1
+    assert updated[0]["actual"] == "0,2%"
 
 
 def test_scenario_history_keeps_pre_event_snapshot_and_attaches_realized_branch():

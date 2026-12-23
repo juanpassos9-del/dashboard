@@ -1359,20 +1359,73 @@ Inclinação DI32-DI27 <b style="color:#E5E7EB;">{fmt_bps(regime.get('slope_32_2
 """
     st.markdown(di_html, unsafe_allow_html=True)
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=60, show_spinner=False)
 def fetch_investing_calendar_live():
+    from execution.fetch_calendar import _fetch_biquote_calendar, _fetch_investing_calendar
+    from execution.summary_calendar import merge_summary_calendar_updates
+
+    investing_events = []
+    investing_error = ""
     try:
-        from execution.fetch_calendar import _fetch_investing_calendar
-        events = _fetch_investing_calendar()
-        if events:
-            mark_source("Investing Calendar", "ok", message="Calendario economico ao vivo.", rows=len(events), source="Investing")
+        investing_events = _fetch_investing_calendar() or []
+        if investing_events:
+            mark_source("Investing Calendar", "ok", message="Calendário Investing consultado.", rows=len(investing_events), source="Investing")
         else:
-            mark_source("Investing Calendar", "error", message="Investing retornou calendario vazio.", source="Investing")
-        return events
-    except Exception as e:
-        print(f"[WARN] Investing calendar unavailable: {e}")
-        mark_source("Investing Calendar", "error", message=str(e), source="Investing")
-        return None
+            investing_error = "Investing retornou calendário vazio."
+    except Exception as exc:
+        investing_error = str(exc)
+        print(f"[WARN] Investing calendar unavailable: {exc}")
+
+    if investing_error:
+        mark_source("Investing Calendar", "error", message=investing_error, source="Investing")
+
+    try:
+        biquote_events = _fetch_biquote_calendar() or []
+        if biquote_events:
+            detail = "Complemento de realizado/consenso/anterior; fonte Investing indisponível." if investing_error else "Complemento de realizado/consenso/anterior."
+            mark_source("Biquote Calendar", "ok", message=detail, rows=len(biquote_events), source="biquote")
+        else:
+            mark_source("Biquote Calendar", "error", message="biquote retornou calendário vazio.", source="biquote")
+    except Exception as exc:
+        biquote_events = []
+        print(f"[WARN] biquote calendar unavailable: {exc}")
+        mark_source("Biquote Calendar", "error", message=str(exc), source="biquote")
+
+    live_events = investing_events or []
+    if biquote_events:
+        refreshed_at = datetime.now(ZoneInfo("America/Sao_Paulo")).isoformat(timespec="seconds")
+        live_events = merge_summary_calendar_updates(live_events, biquote_events, refreshed_at=refreshed_at)
+    elif live_events:
+        refreshed_at = datetime.now(ZoneInfo("America/Sao_Paulo")).isoformat(timespec="seconds")
+        live_events = merge_summary_calendar_updates([], live_events, refreshed_at=refreshed_at)
+    return live_events or None
+
+
+def _refresh_resumo_calendar_events(events):
+    """Refresh calendar values from public feeds while retaining cached schedule rows."""
+    live_events = fetch_investing_calendar_live() or []
+    if not live_events:
+        return events or []
+    from execution.summary_calendar import (
+        apply_summary_calendar_scenario_history,
+        merge_summary_calendar_updates,
+    )
+
+    refreshed_at = next((
+        str(event.get("summary_refreshed_at"))
+        for event in live_events
+        if isinstance(event, dict) and event.get("summary_refreshed_at")
+    ), datetime.now(ZoneInfo("America/Sao_Paulo")).isoformat(timespec="seconds"))
+    refreshed = merge_summary_calendar_updates(events or [], live_events, refreshed_at=refreshed_at)
+    history = st.session_state.get("resumo_calendar_scenario_history")
+    if not isinstance(history, list):
+        try:
+            history = fetch_app_state_cached("summary_calendar_scenario_history")
+        except Exception:
+            history = None
+        history = history if isinstance(history, list) else []
+        st.session_state["resumo_calendar_scenario_history"] = history
+    return apply_summary_calendar_scenario_history(refreshed, history)
 
 def get_calendar_data():
     """Usa Supabase/cache primeiro para evitar spinner longo no boot."""
@@ -6310,6 +6363,7 @@ def render_source_health_panel():
         "London API",
         "Yahoo Finance",
         "Mercados Globais Cache",
+        "Biquote Calendar",
         "Investing Calendar",
         "Calendario Cache",
         "Financial Juice RSS",
@@ -6322,6 +6376,7 @@ def render_source_health_panel():
         "London API": "London API",
         "Yahoo Finance": "Yahoo",
         "Mercados Globais Cache": "Mercados cache",
+        "Biquote Calendar": "Calendário API",
         "Investing Calendar": "Investing",
         "Calendario Cache": "Calendario cache",
         "Financial Juice RSS": "NEWS",
@@ -11292,6 +11347,7 @@ def render_resumo_daily_analysis(calendar_events=None, calendar_today=None):
     quotes, global_snapshot = _resumo_focus_snapshot()
     now = datetime.now(ZoneInfo("America/Sao_Paulo"))
     calendar_today = calendar_today or now.date()
+    calendar_events = _refresh_resumo_calendar_events(calendar_events)
     changes = {}
     for spec in RESUMO_FOCUS_ASSETS:
         key, label, kind = spec["key"], spec["label"], spec["kind"]
@@ -11823,7 +11879,7 @@ def _render_resumo_executive_summary(global_data, all_quotes, events, now):
         freshness = get_source_health()
     except Exception:
         freshness = {}
-    calendar_health = freshness.get("Investing Calendar") or {}
+    calendar_health = freshness.get("Biquote Calendar") or freshness.get("Investing Calendar") or {}
     calendar_age = calendar_health.get("age_seconds")
     if calendar_health.get("status") == "ok" and calendar_age is not None and calendar_age <= 3600:
         calendar_fresh_label = f"atualizada há {int(calendar_age // 60)} min"
@@ -12128,12 +12184,37 @@ def _render_resumo_calendar_panel(events, today, global_data):
         time_label = str(event.get("time") or event.get("Hora") or "Horário n/d")
         currency = str(event.get("currency") or event.get("País") or event.get("Pais") or event.get("country") or event.get("Country") or "—")
         label = str(event.get("event") or event.get("Evento") or event.get("name") or "Evento macro")
-        forecast = str(event.get("forecast") or event.get("projection") or event.get("Projeção") or event.get("Projecao") or "—")
-        previous = str(event.get("previous") or event.get("Anterior") or "—")
-        actual = str(event.get("actual") or event.get("Atual") or "—")
+        def display_value(*keys):
+            for key in keys:
+                value = event.get(key)
+                if value is not None and str(value).strip().casefold() not in {"", "---", "--", "—", "-", "none", "null", "n/a"}:
+                    return str(value).strip()
+            return "—"
+
+        forecast = display_value("forecast", "projection", "Projeção", "Projecao")
+        previous = display_value("previous", "Anterior")
+        actual = display_value("actual", "Atual", "realizado")
         details = f"Consenso {forecast} · Anterior {previous}"
         if actual not in {"—", "---", "", "None"}:
             details = f"Atual {actual} · {details}"
+        source = display_value("source", "fonte")
+        source_url = str(event.get("source_url") or "").strip()
+        source_html = ""
+        if source != "—":
+            source_label = html.escape(source)
+            if source_url.lower().startswith("https://"):
+                source_label = f"<a href='{html.escape(source_url, quote=True)}' target='_blank' rel='noopener noreferrer'>{source_label}</a>"
+            refreshed_at = str(event.get("summary_refreshed_at") or "")
+            refreshed_label = ""
+            if refreshed_at:
+                try:
+                    refreshed_dt = datetime.fromisoformat(refreshed_at.replace("Z", "+00:00"))
+                    if refreshed_dt.tzinfo is None:
+                        refreshed_dt = refreshed_dt.replace(tzinfo=ZoneInfo("America/Sao_Paulo"))
+                    refreshed_label = f" · consultado {refreshed_dt.astimezone(ZoneInfo('America/Sao_Paulo')).strftime('%H:%M')} BRT"
+                except (TypeError, ValueError):
+                    pass
+            source_html = f"<div class='resumo-calendar-detail'>Fonte: {source_label}{html.escape(refreshed_label)}</div>"
         date_prefix = f"{event_date[8:10]}/{event_date[5:7]} · " if day_label and len(event_date) >= 10 else ""
         interpretation = ""
         scenario_html = ""
@@ -12186,6 +12267,7 @@ def _render_resumo_calendar_panel(events, today, global_data):
             f"<span class='resumo-impact {impact_class}'>{impact_label}</span></div>"
             f"<div class='resumo-calendar-name'>{html.escape(label)}</div>"
             f"<div class='resumo-calendar-detail'>{html.escape(details)}</div>"
+            f"{source_html}"
             f"{f'<div class=\"resumo-calendar-detail\">{html.escape(interpretation)}</div>' if interpretation else ''}"
             f"{scenario_html}"
             "</div>"
@@ -12234,6 +12316,11 @@ def _render_resumo_calendar_panel(events, today, global_data):
                 render_event(event, day_label=True, interpret=impact in {"HIGH", "ALTO", "MEDIUM", "MÉDIO", "MEDIO"})
         else:
             st.caption("Nenhum evento listado para os próximos dias da semana.")
+
+
+@st.fragment(run_every=60)
+def _render_resumo_calendar_panel_live(events, today, global_data):
+    _render_resumo_calendar_panel(_refresh_resumo_calendar_events(events), today, global_data)
 
 
 @st.fragment(run_every=30)
@@ -12530,7 +12617,7 @@ def pagina_resumo():
     render_resumo_daily_analysis(events, today)
     calendar_col, yield_curve_col = st.columns([1.15, 0.85], gap="medium")
     with calendar_col:
-        _render_resumo_calendar_panel(events, today, global_data)
+        _render_resumo_calendar_panel_live(events, today, global_data)
     with yield_curve_col:
         st.markdown("#### Curva de juros americana")
         render_yield_curve_regime_panel()

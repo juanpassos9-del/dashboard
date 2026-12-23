@@ -230,18 +230,25 @@ def merge_summary_calendar_updates(
     merged = [dict(event) for event in cached_events or [] if isinstance(event, dict)]
     exact_index = {summary_calendar_event_id(event): index for index, event in enumerate(merged)}
     core_indices: dict[tuple[str, str, str], list[int]] = {}
+    named_indices: dict[tuple[str, str, str], list[int]] = {}
     for index, event in enumerate(merged):
-        date_value, time_value, currency, _ = _calendar_identity_parts(event)
+        date_value, time_value, currency, name = _calendar_identity_parts(event)
         core_indices.setdefault((date_value, time_value, currency), []).append(index)
+        if name:
+            named_indices.setdefault((date_value, currency, name), []).append(index)
 
     for live_event in live_events or []:
         if not isinstance(live_event, dict):
             continue
         identity = summary_calendar_event_id(live_event)
         index = exact_index.get(identity)
-        date_value, time_value, currency, _ = _calendar_identity_parts(live_event)
+        date_value, time_value, currency, name = _calendar_identity_parts(live_event)
         if index is None:
             candidates = core_indices.get((date_value, time_value, currency), [])
+            if len(candidates) == 1:
+                index = candidates[0]
+        if index is None and name:
+            candidates = named_indices.get((date_value, currency, name), [])
             if len(candidates) == 1:
                 index = candidates[0]
 
@@ -250,6 +257,8 @@ def merge_summary_calendar_updates(
         if index is None:
             exact_index[identity] = len(merged)
             core_indices.setdefault((date_value, time_value, currency), []).append(len(merged))
+            if name:
+                named_indices.setdefault((date_value, currency, name), []).append(len(merged))
             merged.append(incoming)
             continue
 
@@ -265,6 +274,11 @@ def merge_summary_calendar_updates(
             target[key] = value
         merged[index] = target
         exact_index[summary_calendar_event_id(target)] = index
+        target_date, _, target_currency, target_name = _calendar_identity_parts(target)
+        if target_name:
+            named = named_indices.setdefault((target_date, target_currency, target_name), [])
+            if index not in named:
+                named.append(index)
     return merged
 
 
