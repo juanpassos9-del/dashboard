@@ -8,6 +8,12 @@ from typing import Any, Iterable, Mapping
 import unicodedata
 
 
+_CLASS_LANE_COLORS = (
+    "#176079", "#2A557A", "#4A4778", "#684760",
+    "#70572B", "#28634F", "#6A4148", "#405B70",
+)
+
+
 def build_cross_asset_rows(
     changes: Mapping[str, Mapping[str, Any]],
     class_lanes: Iterable[tuple[str, Iterable[str]]],
@@ -102,8 +108,8 @@ def build_cross_asset_figure(
             y=[lane_index - 0.43, lane_index - 0.43, lane_index + 0.43, lane_index + 0.43],
             z=[-3.31, -3.31, -3.31, -3.31],
             i=[0, 0], j=[1, 2], k=[2, 3],
-            color="#17313A" if lane_index % 2 == 0 else "#18232D",
-            opacity=0.56,
+            color=_CLASS_LANE_COLORS[lane_index % len(_CLASS_LANE_COLORS)],
+            opacity=0.72,
             hoverinfo="skip",
             showlegend=False,
             lighting={"ambient": 1, "diffuse": 0, "specular": 0},
@@ -174,7 +180,7 @@ def build_cross_asset_figure(
         scene={
             "bgcolor": "rgba(0,0,0,0)",
             "xaxis": {"title": "Ativos na classe", "range": [x_min, x_max], "showticklabels": False, "showbackground": True, "backgroundcolor": "#101720", "gridcolor": "#26313e", "zerolinecolor": "#526174"},
-            "yaxis": {"title": "Classe", "tickmode": "array", "tickvals": list(range(len(classes))), "ticktext": classes, "showbackground": True, "backgroundcolor": "#0d1219", "gridcolor": "#26313e", "zerolinecolor": "#526174"},
+            "yaxis": {"title": {"text": "Classe", "font": {"color": "#E8EEF5", "size": 13}}, "tickfont": {"color": "#F4F7FB", "size": 12}, "tickmode": "array", "tickvals": list(range(len(classes))), "ticktext": classes, "showbackground": True, "backgroundcolor": "#0d1219", "gridcolor": "#26313e", "zerolinecolor": "#526174"},
             "zaxis": {"title": "Movimento relativo à classe", "range": [-3.35, 3.35], "tickvals": [-3, -2, -1, 0, 1, 2, 3], "ticktext": ["-3×", "-2×", "-1×", "0", "+1×", "+2×", "+3×"], "showbackground": True, "backgroundcolor": "#101720", "gridcolor": "#26313e", "zerolinecolor": "#728096"},
             "camera": {"eye": {"x": 1.65, "y": 1.65, "z": 1.15}},
             "aspectmode": "manual",
