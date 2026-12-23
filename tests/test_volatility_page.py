@@ -1,4 +1,4 @@
-from execution.volatility_page import build_observed_surface, compare_surface_snapshots
+from execution.volatility_page import _surface_thermometer_figure, build_observed_surface, compare_surface_snapshots
 
 
 def _quote(expiration, dte, k, option_type, iv):
@@ -58,3 +58,15 @@ def test_surface_comparison_returns_none_without_overlapping_moneyness():
     current = {"x": [-0.1, -0.05, 0], "y": [1], "z": [[60, 62, 64]]}
     previous = {"x": [0.1, 0.15, 0.2], "y": [1], "z": [[60, 62, 64]]}
     assert compare_surface_snapshots(current, previous) is None
+
+
+def test_surface_thermometer_figure_shows_current_pair_in_four_quadrants():
+    figure = _surface_thermometer_figure({
+        "price_change_pct": -1.2,
+        "iv_change": {"median_pp": 2.5},
+    })
+    assert len(figure.layout.shapes) == 4
+    assert list(figure.data[0].x) == [-1.2]
+    assert list(figure.data[0].y) == [2.5]
+    assert figure.layout.xaxis.title.text == "Variação do preço (%)"
+    assert figure.layout.yaxis.title.text == "Variação mediana da IV (p.p.)"

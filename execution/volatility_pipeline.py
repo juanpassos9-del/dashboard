@@ -165,6 +165,19 @@ class DeribitProvider:
             raise RuntimeError(f"Deribit index price unavailable for {asset}")
         return value
 
+    def fetch_index_history(self, asset: str) -> list[list[float]]:
+        response = self.session.get(
+            f"{REST_BASE}get_index_chart_data",
+            params={"index_name": f"{asset.lower()}_usd", "range": "1m"},
+            timeout=15,
+        )
+        response.raise_for_status()
+        body = response.json()
+        result = body.get("result")
+        if not isinstance(result, list):
+            raise RuntimeError(f"Deribit index history unavailable for {asset}")
+        return result
+
 
 def normalize_chain(
     asset: str,

@@ -15,6 +15,11 @@ import websocket
 
 from execution.volatility_pipeline import ASSETS, DeribitProvider, _utc_now, normalize_chain
 from execution.volatility_math import fit_raw_svi, fit_ssvi_surface, raw_svi_total_variance, ssvi_total_variance, validate_calendar
+from execution.volatility_interpretation import (
+    build_surface_thermometer,
+    build_volatility_interpretation,
+    summarize_index_history,
+)
 
 LOCAL_TZ = ZoneInfo("America/Sao_Paulo")
 
@@ -69,12 +74,17 @@ def collect_deribit_surface_data() -> dict:
         try:
             instruments, summaries = provider.fetch_chain(asset)
             index_price = provider.fetch_index_price(asset)
+            try:
+                index_history = provider.fetch_index_history(asset)
+            except Exception:
+                index_history = []
             rows, quality = normalize_chain(asset, instruments, summaries, marks[asset], received_at=captured_at, index_price=index_price)
             assets[asset] = {
                 "quotes": rows,
                 "quality": quality,
                 "websocket_mark_rows": ws_counts[asset],
                 "index_price": index_price,
+                "index_history": index_history,
             }
         except Exception as exc:
             asset_errors[asset] = f"{type(exc).__name__}: coleta indisponível"
@@ -331,15 +341,22 @@ def build_skew_term_rows(quotes: list[dict], max_dte: int = 90) -> list[dict]:
     return result
 
 
-def add_session_snapshot(asset: str, captured_at: str, surface: dict, analytics_rows: list[dict]) -> None:
+def add_session_snapshot(
+    asset: str,
+    captured_at: str,
+    surface: dict,
+    analytics_rows: list[dict],
+    underlying_price: float | None = None,
+) -> None:
     if not surface.get("ready"):
         return
     history = st.session_state.setdefault("vie_session_history", [])
-    if history and history[-1].get("captured_at") == captured_at:
+    if any(snapshot.get("asset") == asset and snapshot.get("captured_at") == captured_at for snapshot in history):
         return
     history.append({
         "asset": asset,
         "captured_at": captured_at,
+        "underlying_price": underlying_price,
         "x": surface["x"].tolist(),
         "y": surface["y"].tolist(),
         "z": surface["z"].tolist(),
@@ -426,6 +443,92 @@ def _surface_figure(surface: dict, asset: str, surface_name: str = "Interpolaç�
     return figure
 
 
+def _render_decision_context(context: dict) -> None:
+    st.markdown("### Contexto para decisão")
+    columns = st.columns(3)
+    with columns[0]:
+        st.markdown(f"**Preço · movimento observado**  \n{context['price_label']}")
+        values = []
+        if context.get("return_24h_pct") is not None:
+            values.append(f"24h {context['return_24h_pct']:+.2f}%")
+        if context.get("return_7d_pct") is not None:
+            values.append(f"7d {context['return_7d_pct']:+.2f}%")
+        st.caption(" · ".join(values) if values else "Histórico horário indisponível ou incompleto.")
+    for column, horizon in zip(columns[1:], ("7D", "30D")):
+        comparison = context["comparisons"].get(horizon)
+        with column:
+            st.markdown(f"**IV atual vs RV passada · {horizon}**")
+            if comparison:
+                st.markdown(f"**{comparison['label']}** · {comparison['difference_pp']:+.2f} p.p.")
+                st.caption(f"IV {comparison['iv_pct']:.2f}% · RV passada {comparison['rv_pct']:.2f}%")
+            else:
+                st.caption("Sem par observado suficiente para comparar sem extrapolação.")
+    st.markdown(f"**Hipótese de volatilidade:** {context['volatility_label']}  \n{context['volatility_detail']}")
+    st.caption(f"Assimetria: {context['skew_label']} · {context['repricing']}")
+    st.caption(context["data_note"])
+
+
+def _surface_thermometer_figure(thermometer: dict) -> go.Figure:
+    change = thermometer["iv_change"]
+    price_move = thermometer["price_change_pct"]
+    iv_move = change["median_pp"]
+    x_bound = max(abs(price_move) * 1.35, 0.25)
+    y_bound = max(abs(iv_move) * 1.35, 0.25)
+    figure = go.Figure()
+    quadrants = [
+        (-x_bound, 0, 0, y_bound, "rgba(191, 78, 68, 0.13)", "Preço caiu · IV expandiu"),
+        (0, x_bound, 0, y_bound, "rgba(58, 158, 132, 0.12)", "Preço subiu · IV expandiu"),
+        (-x_bound, 0, -y_bound, 0, "rgba(86, 122, 150, 0.12)", "Preço caiu · IV comprimiu"),
+        (0, x_bound, -y_bound, 0, "rgba(86, 151, 157, 0.12)", "Preço subiu · IV comprimiu"),
+    ]
+    for x0, x1, y0, y1, color, label in quadrants:
+        figure.add_shape(type="rect", x0=x0, x1=x1, y0=y0, y1=y1,
+                         fillcolor=color, line={"width": 0}, layer="below")
+        figure.add_annotation(x=(x0 + x1) / 2, y=(y0 + y1) / 2, text=label,
+                              showarrow=False, font={"size": 10, "color": "#9eabb8"})
+    figure.add_trace(go.Scatter(
+        x=[price_move], y=[iv_move], mode="markers",
+        marker={"size": 13, "color": "#f2c14e", "line": {"color": "#f8fafc", "width": 1}},
+        hovertemplate="Preço: %{x:+.3f}%<br>IV mediana: %{y:+.3f} p.p.<extra></extra>",
+        showlegend=False,
+    ))
+    figure.update_layout(
+        height=290, margin={"l": 12, "r": 12, "t": 8, "b": 8},
+        paper_bgcolor="#0b1016", plot_bgcolor="#0b1016",
+        font={"color": "#d8e1eb", "size": 10},
+        xaxis={"title": "Variação do preço (%)", "range": [-x_bound, x_bound], "zeroline": True,
+               "zerolinecolor": "#8995a2", "gridcolor": "#26313d", "fixedrange": True},
+        yaxis={"title": "Variação mediana da IV (p.p.)", "range": [-y_bound, y_bound], "zeroline": True,
+               "zerolinecolor": "#8995a2", "gridcolor": "#26313d", "fixedrange": True},
+        hovermode="closest",
+    )
+    return figure
+
+
+def _render_surface_thermometer(thermometer: dict) -> None:
+    st.markdown("### Termômetro · preço e superfície")
+    if thermometer.get("status") != "READY":
+        st.info(thermometer["message"])
+        return
+    st.info(f"**{thermometer['label']}** · {thermometer['message']}")
+    change = thermometer["iv_change"]
+    values = st.columns(6)
+    values[0].metric("Preço", f"{thermometer['price_change_pct']:+.2f}%")
+    values[1].metric("IV · mediana", f"{change['median_pp']:+.2f} p.p.")
+    values[2].metric("IV · ATM", f"{change['atm_pp']:+.2f} p.p." if change["atm_pp"] is not None else "—")
+    values[3].metric("IV · asa puts", f"{change['put_wing_pp']:+.2f} p.p." if change["put_wing_pp"] is not None else "—")
+    values[4].metric("IV · asa calls", f"{change['call_wing_pp']:+.2f} p.p." if change["call_wing_pp"] is not None else "—")
+    rr_change = thermometer.get("rr25_change_pp")
+    values[5].metric("RR25", f"{rr_change:+.2f} p.p." if rr_change is not None else "—")
+    elapsed = thermometer.get("elapsed_seconds")
+    elapsed_text = f"Intervalo entre capturas: {elapsed / 60:.1f} min." if elapsed is not None else "Intervalo entre capturas indisponível."
+    rr_count = thermometer.get("rr25_matched_expiries", 0)
+    rr_text = f"RR25 mediano em {rr_count} vencimento(s) comum(ns)." if rr_count else "RR25 sem vencimentos comuns válidos."
+    st.plotly_chart(_surface_thermometer_figure(thermometer), use_container_width=True,
+                    config={"displaylogo": False, "responsive": True})
+    st.caption(f"{elapsed_text} {rr_text} Mudanças brutas, sem escore ou limiar estatístico calibrado.")
+
+
 def pagina_volatilidade() -> None:
     st.markdown("## Volatility Intelligence")
     st.caption("Deribit · BTC/ETH · coleta sob demanda · contratos observados separados da malha interpolada")
@@ -449,6 +552,7 @@ def pagina_volatilidade() -> None:
     item = data["assets"][asset]
     quotes = item["quotes"]
     quality = item["quality"]
+    market_history = summarize_index_history(item.get("index_history", []), data.get("captured_at"))
     surface = build_observed_surface(quotes, int(max_dte))
     median_underlying = item.get("index_price")
     fresh_ages = [row["data_age_seconds"] for row in quotes if isinstance(row.get("data_age_seconds"), (int, float))]
@@ -474,7 +578,23 @@ def pagina_volatilidade() -> None:
         st.info("Esta captura não recebeu marks pela janela WebSocket; a IV da superfície vem do REST da Deribit.")
 
     if not surface["ready"]:
-        st.warning(surface["reason"])
+        interpretation = build_volatility_interpretation(
+            asset=asset,
+            quality=quality,
+            surface=surface,
+            skew_rows=[],
+            selected_model="Observacional",
+            model_diagnostics={},
+            market_history=market_history,
+        )
+        _render_decision_context(interpretation["decision_context"])
+        st.markdown("### Inteligência da superfície")
+        st.caption(interpretation["status"])
+        st.markdown(f"**{interpretation['headline']}**")
+        for section in interpretation["sections"]:
+            st.markdown(f"**{section['title']}**  \n{section['text']}")
+        st.warning("Limitações da leitura: " + "; ".join(interpretation["limitations"]) + ".")
+        st.caption(interpretation["disclaimer"])
         return
     svi_models, svi_diagnostics = calibrate_svi_slices(quotes, int(max_dte))
     calendar_check = svi_diagnostics["calendar"]
@@ -486,6 +606,43 @@ def pagina_volatilidade() -> None:
             fitted_surface = build_svi_surface(surface, svi_models)
             fitted_label = "Raw SVI validado no domínio"
     display_surface = {**surface, **fitted_surface} if fitted_surface else surface
+    selected_model = "SSVI" if fitted_surface and fitted_label.startswith("SSVI") else "Raw SVI" if fitted_surface else "Observacional"
+    model_diagnostics = ssvi_model if selected_model == "SSVI" else svi_diagnostics if selected_model == "Raw SVI" else {}
+    skew_rows = build_skew_term_rows(quotes, int(max_dte))
+    prior_history = [snapshot for snapshot in st.session_state.get("vie_session_history", [])
+                     if snapshot.get("asset") == asset and snapshot.get("captured_at") != data["captured_at"]]
+    prior_snapshot = prior_history[-1] if prior_history else None
+    deformation = compare_surface_snapshots(display_surface, prior_snapshot) if prior_snapshot else None
+    thermometer = build_surface_thermometer(
+        current_price=median_underlying,
+        current_captured_at=data["captured_at"],
+        current_analytics=skew_rows,
+        prior_snapshot=prior_snapshot,
+        deformation=deformation,
+    )
+    interpretation = build_volatility_interpretation(
+        asset=asset,
+        quality=quality,
+        surface=surface,
+        skew_rows=skew_rows,
+        selected_model=selected_model,
+        model_diagnostics=model_diagnostics,
+        deformation=deformation,
+        market_history=market_history,
+    )
+    _render_decision_context(interpretation["decision_context"])
+    _render_surface_thermometer(thermometer)
+    st.markdown("### Inteligência da superfície")
+    st.caption(interpretation["status"])
+    st.markdown(f"**{interpretation['headline']}**")
+    interp_cols = st.columns(2)
+    for index, section in enumerate(interpretation["sections"]):
+        with interp_cols[index % 2]:
+            st.markdown(f"**{section['title']}**  \n{section['text']}")
+    if interpretation["limitations"]:
+        st.warning("Limitações da leitura: " + "; ".join(interpretation["limitations"]) + ".")
+    st.caption(interpretation["disclaimer"])
+
     figure = _surface_figure(display_surface, asset, fitted_label if fitted_surface else "Interpolação observada")
     st.plotly_chart(figure, use_container_width=True, config={"displaylogo": False, "scrollZoom": True, "responsive": True})
     if fitted_surface:
@@ -493,7 +650,6 @@ def pagina_volatilidade() -> None:
     else:
         st.caption("O ajuste SVI/calendário não passou ou faltou cobertura; exibindo interpolação linear dentro dos strikes observados, sem extrapolação.")
 
-    skew_rows = build_skew_term_rows(quotes, int(max_dte))
     if skew_rows:
         st.markdown("### Skew e estrutura temporal")
         st.caption("RR/BF usam IV observada e delta forward não ajustado calculado pelo modelo; não são os Greeks de ticker da Deribit.")
@@ -509,7 +665,7 @@ def pagina_volatilidade() -> None:
             em[2].metric("Amplitude 24h · aproximação", f"±{expected_24h:,.2f}")
             st.caption("Expected move simétrico aproximado pela IV; não é probabilidade física nem projeção direcional.")
 
-    add_session_snapshot(asset, data["captured_at"], display_surface, skew_rows)
+    add_session_snapshot(asset, data["captured_at"], display_surface, skew_rows, median_underlying)
     history = [snapshot for snapshot in st.session_state.get("vie_session_history", []) if snapshot["asset"] == asset]
     if history:
         st.markdown("### Replay desta sessão")
