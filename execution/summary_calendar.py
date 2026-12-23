@@ -266,12 +266,20 @@ def merge_summary_calendar_updates(
         for key, value in incoming.items():
             if value is None:
                 continue
+            if key == "forecast_source" and incoming.get("source") == "biquote" and target.get("forecast_source"):
+                continue
             if key in {"actual", "Atual", "realizado"} and not summary_calendar_has_actual({"actual": value}):
                 continue
             if key in {"forecast", "consensus", "consenso", "previous", "Anterior"}:
                 if str(value).strip().casefold() in {"", "---", "--", "—", "-", "n/a", "na", "none", "null"}:
                     continue
+                existing = target.get(key)
+                if incoming.get("source") == "biquote" and existing is not None and str(existing).strip().casefold() not in {"", "---", "--", "—", "-", "n/a", "na", "none", "null"}:
+                    target.setdefault("forecast_source", target.get("source") or "agenda em cache")
+                    continue
             target[key] = value
+        if incoming.get("source") == "biquote" and summary_calendar_has_actual(incoming):
+            target["actual_source"] = "biquote"
         merged[index] = target
         exact_index[summary_calendar_event_id(target)] = index
         target_date, _, target_currency, target_name = _calendar_identity_parts(target)

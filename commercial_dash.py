@@ -12200,10 +12200,14 @@ def _render_resumo_calendar_panel(events, today, global_data):
         source = display_value("source", "fonte")
         source_url = str(event.get("source_url") or "").strip()
         source_html = ""
-        if source != "—":
-            source_label = html.escape(source)
-            if source_url.lower().startswith("https://"):
-                source_label = f"<a href='{html.escape(source_url, quote=True)}' target='_blank' rel='noopener noreferrer'>{source_label}</a>"
+        source_parts = []
+        actual_source = str(event.get("actual_source") or (source if actual not in {"—", "---"} else "")).strip()
+        forecast_source = str(event.get("forecast_source") or (source if forecast != "—" else "")).strip()
+        if actual_source:
+            source_parts.append(f"Realizado · {actual_source}")
+        if forecast_source:
+            source_parts.append(f"Agenda/consenso · {forecast_source}")
+        if source_parts or source_url:
             refreshed_at = str(event.get("summary_refreshed_at") or "")
             refreshed_label = ""
             if refreshed_at:
@@ -12214,7 +12218,10 @@ def _render_resumo_calendar_panel(events, today, global_data):
                     refreshed_label = f" · consultado {refreshed_dt.astimezone(ZoneInfo('America/Sao_Paulo')).strftime('%H:%M')} BRT"
                 except (TypeError, ValueError):
                     pass
-            source_html = f"<div class='resumo-calendar-detail'>Fonte: {source_label}{html.escape(refreshed_label)}</div>"
+            source_label = " · ".join(html.escape(part) for part in source_parts)
+            if source_url.lower().startswith("https://"):
+                source_label += f" · <a href='{html.escape(source_url, quote=True)}' target='_blank' rel='noopener noreferrer'>fonte primária</a>"
+            source_html = f"<div class='resumo-calendar-detail'>{source_label}{html.escape(refreshed_label)}</div>"
         date_prefix = f"{event_date[8:10]}/{event_date[5:7]} · " if day_label and len(event_date) >= 10 else ""
         interpretation = ""
         scenario_html = ""

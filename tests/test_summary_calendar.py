@@ -213,24 +213,30 @@ def test_biquote_calendar_values_are_normalized_to_sao_paulo_and_keep_zero():
     assert events[0]["actual"] == "0,0%"
     assert events[0]["forecast"] == "0,2%"
     assert events[0]["source"] == "biquote"
+    assert events[0]["actual_source"] == "biquote"
     assert events[0]["source_url"] == "https://bea.gov/"
 
 
 def test_calendar_merge_matches_same_event_when_provider_time_is_missing():
     cached = [{
         "date": "2026-12-23", "time": "10:30", "currency": "USD",
-        "event": "Core PCE Price Index m/m", "actual": "---", "forecast": "0.3%",
+        "event": "Core PCE Price Index m/m", "actual": "---", "forecast": "0,2%",
+        "previous": "0,3%", "source": "ForexFactory/Faireconomy",
     }]
     live = [{
         "date": "2026-12-23", "time": "", "currency": "USD",
         "event": "Core PCE Price Index m/m", "actual": "0,2%", "forecast": "0,3%",
-        "source": "biquote",
+        "previous": "0,3%", "source": "biquote", "actual_source": "biquote",
     }]
 
     updated = merge_summary_calendar_updates(cached, live, refreshed_at="2026-12-23T10:31:00-03:00")
 
     assert len(updated) == 1
     assert updated[0]["actual"] == "0,2%"
+    assert updated[0]["forecast"] == "0,2%"
+    assert updated[0]["previous"] == "0,3%"
+    assert updated[0]["forecast_source"] == "ForexFactory/Faireconomy"
+    assert updated[0]["actual_source"] == "biquote"
 
 
 def test_scenario_history_keeps_pre_event_snapshot_and_attaches_realized_branch():

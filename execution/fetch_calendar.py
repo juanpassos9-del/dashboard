@@ -230,6 +230,8 @@ def _parse_biquote_calendar(payload):
             "forecast": _format_biquote_calendar_value(item.get("forecast"), unit, multiplier, digits),
             "previous": _format_biquote_calendar_value(item.get("previous"), unit, multiplier, digits),
             "source": "biquote",
+            "actual_source": "biquote" if item.get("actual") is not None else "",
+            "forecast_source": "biquote" if item.get("forecast") is not None else "",
             "source_url": str(item.get("sourceUrl") or ""),
             "provider_event_id": str(item.get("id") or ""),
             "unit": unit,
