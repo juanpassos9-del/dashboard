@@ -11498,7 +11498,6 @@ def render_resumo_daily_analysis(calendar_events=None, calendar_today=None):
 
     with cross_col:
         st.markdown("### Leitura cruzada")
-        st.caption("Cripto, FX, ações tokenizadas e PBR usam a referência móvel de 24h da exchange; demais classes usam o fechamento disponível. PBR é ADR em USD, não PETR4. Perpétuos são proxies sintéticos. O VIX índice não tem feed WebSocket ativo no momento; UVIX não é equivalente ao VIX.")
         from execution.summary_cross_asset_map import build_cross_asset_figure, build_cross_asset_rows
 
         cross_asset_classes = (
@@ -11527,12 +11526,6 @@ def render_resumo_daily_analysis(calendar_events=None, calendar_today=None):
                 use_container_width=True,
                 config={"displayModeBar": True, "displaylogo": False, "scrollZoom": True},
                 key="resumo_cross_asset_map_3d",
-            )
-            st.caption(
-                "Cada faixa é uma classe; a altura mostra o movimento relativo à mediana absoluta daquela classe, "
-                "com escala mínima por classe (limitado a ±3×), não uma comparação direta entre unidades diferentes. "
-                "Verde = alta; vermelho = queda; cinza = sem variação. "
-                "Passe o cursor para ver variação original, preço, base, fonte, idade e instrumento."
             )
         else:
             st.info("Mapa Cross-Asset aguardando movimentos com referência disponível.")
@@ -11600,11 +11593,8 @@ def render_resumo_daily_analysis(calendar_events=None, calendar_today=None):
         fig.update_annotations(font={"size": 12, "color": "#C7D2E0"})
         if fig.data:
             st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False}, key="resumo_cross_asset_histogram")
-            st.caption("Passe o cursor para consultar preço, referência, fonte, idade e instrumento. Cripto e tecnologia usam referência diária/24h da exchange.")
         else:
             st.info("Histograma aguardando cotações com referência disponível.")
-    st.caption(f"WebSocket fresco: {available_live}/{len(RESUMO_FOCUS_ASSETS)} ativos. Perpétuos sintéticos são proxies, não cotações oficiais à vista; leituras descritivas, não sinais de operação.")
-    st.caption("Movimentos comparados ao fechamento anterior disponível. Moedas 24/7 podem usar base móvel de 24h; diferenças de horário, sintéticos e bases limitam comparações. Correlação não comprova causalidade.")
 
 
 @st.cache_data(ttl=20, show_spinner=False)
