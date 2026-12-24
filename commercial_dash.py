@@ -11338,6 +11338,39 @@ def _render_resumo_day_calendar_brief(events, today, now, global_data):
         st.caption(f"Mais {hidden} evento(s) importante(s) de hoje no calendário completo abaixo.")
 
 
+def _render_resumo_stock_heatmap(title, data_source):
+    st.markdown(f"#### {html.escape(title)}")
+    config = json.dumps({
+        "exchanges": [],
+        "dataSource": data_source,
+        "grouping": "sector",
+        "blockSize": "market_cap_basic",
+        "blockColor": "change",
+        "locale": "br",
+        "symbolUrl": "",
+        "colorTheme": "dark",
+        "hasTopBar": False,
+        "isDataSetEnabled": False,
+        "isZoomEnabled": True,
+        "hasSymbolTooltip": True,
+        "isMonoSize": False,
+        "width": "100%",
+        "height": "100%",
+    })
+    widget_html = f"""
+    <div class="tradingview-widget-container" style="height:470px;width:100%;">
+      <div class="tradingview-widget-container__widget" style="height:calc(100% - 24px);width:100%;"></div>
+      <div class="tradingview-widget-copyright" style="font-size:10px;color:#7f8c9b;padding-top:3px;">
+        <a href="https://www.tradingview.com/heatmap/stock/" rel="noopener nofollow" target="_blank" style="color:#7f8c9b;">Stock Heatmap</a> by TradingView
+      </div>
+      <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-stock-heatmap.js" async>
+        {config}
+      </script>
+    </div>
+    """
+    components.html(widget_html, height=480, scrolling=False)
+
+
 @st.fragment(run_every=10)
 def render_resumo_daily_analysis(calendar_events=None, calendar_today=None):
     """Terminal-style cross-asset briefing with compact headline context."""
@@ -11661,6 +11694,9 @@ def render_resumo_daily_analysis(calendar_events=None, calendar_today=None):
             )
         else:
             st.info("Mapa Cross-Asset aguardando movimentos com referência disponível.")
+        _render_resumo_stock_heatmap("Ações dos EUA · S&P 500", "SPX500")
+        _render_resumo_stock_heatmap("Ações do Brasil · Ibovespa", "IBOVESPA")
+
         fig = make_subplots(
             rows=4, cols=1, shared_xaxes=False, vertical_spacing=0.10,
             subplot_titles=("Mercados tradicionais · variação %", "Cripto · variação móvel 24h", "Tecnologia · Hyperliquid · variação 24h", "Treasuries · variação em bps"),
@@ -11723,10 +11759,11 @@ def render_resumo_daily_analysis(calendar_events=None, calendar_today=None):
         fig.update_yaxes(showgrid=False, autorange="reversed", row=3, col=1)
         fig.update_yaxes(showgrid=False, autorange="reversed", row=4, col=1)
         fig.update_annotations(font={"size": 12, "color": "#C7D2E0"})
-        if fig.data:
-            st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False}, key="resumo_cross_asset_histogram")
-        else:
-            st.info("Histograma aguardando cotações com referência disponível.")
+        with st.expander("Leitura cruzada · histogramas", expanded=False):
+            if fig.data:
+                st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False}, key="resumo_cross_asset_histogram")
+            else:
+                st.info("Histograma aguardando cotações com referência disponível.")
 
 
 @st.cache_data(ttl=20, show_spinner=False)
