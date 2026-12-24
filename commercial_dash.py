@@ -12699,7 +12699,7 @@ def _render_resumo_week_calendar_3d(events, today):
         ))
 
     fig.update_layout(
-        height=660,
+        height=520,
         margin={"l": 0, "r": 0, "t": 12, "b": 0},
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(12,18,25,0.94)",
@@ -13036,6 +13036,10 @@ def pagina_resumo():
             st.warning("O feed ao vivo do calendário não respondeu nesta atualização; os últimos dados disponíveis foram mantidos.")
 
     render_resumo_daily_analysis(events, today)
+    week_calendar_col, _ = st.columns([0.95, 1.15], gap="medium")
+    with week_calendar_col:
+        _render_resumo_week_calendar_3d(events, today)
+
     calendar_col, yield_curve_col = st.columns([1.15, 0.85], gap="medium")
     with calendar_col:
         _render_resumo_calendar_panel_live(events, today, global_data)
@@ -13043,8 +13047,6 @@ def pagina_resumo():
         st.markdown("#### Curva de juros americana")
         render_yield_curve_regime_panel()
         render_koyfin_terminal_trading_embed()
-
-    _render_resumo_week_calendar_3d(events, today)
 
     _render_resumo_executive_summary(
         global_data,
