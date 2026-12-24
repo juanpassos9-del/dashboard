@@ -12601,62 +12601,42 @@ def _render_resumo_month_calendar_3d(events, today):
     )
     weekdays = ["SEG", "TER", "QUA", "QUI", "SEX", "SÁB", "DOM"]
     fig = go.Figure()
-    tiles = view["tiles"]
-    surface_rows = list(reversed(range(6)))
-    surface_customdata = [
-        [
-            [
-                view["surface_dates"][row][column],
-                view["surface_event_counts"][row][column],
-                view["surface_intensity"][row][column],
-            ]
-            for column in range(7)
-        ]
-        for row in surface_rows
-    ]
-    fig.add_trace(go.Surface(
-        x=[i + 0.5 for i in range(7)],
-        y=[i + 0.5 for i in range(6)],
-        z=[view["surface_z"][row] for row in surface_rows],
-        surfacecolor=[view["surface_intensity"][row] for row in surface_rows],
-        customdata=surface_customdata,
-        colorscale=[
-            [0.0, "#17232D"],
-            [0.18, "#176B63"],
-            [0.48, "#3C9C77"],
-            [0.72, "#D8B64F"],
-            [1.0, "#E85C4A"],
-        ],
-        cmin=0,
-        cmax=3,
-        colorbar={
-            "title": {"text": "Concentração"},
-            "tickvals": [0, 1, 2, 3],
-            "ticktext": ["0", "1", "2", "3+"],
-            "thickness": 12,
-        },
-        contours={"z": {"show": True, "usecolormap": False, "color": "rgba(211,224,234,0.26)", "width": 1}},
-        opacity=0.94,
-        hovertemplate=(
-            "<b>%{customdata[0]}</b><br>"
-            "Eventos: %{customdata[1]}<br>"
-            "Concentração por impacto publicado: %{customdata[2]:.2f}<extra></extra>"
-        ),
-        name="Concentração de eventos",
-        showscale=True,
-        showlegend=False,
-    ))
+    grid_color = "rgba(95, 123, 143, 0.42)"
+    for x in range(8):
+        fig.add_trace(go.Scatter3d(
+            x=[x, x], y=[0, 6], z=[0.04, 0.04], mode="lines",
+            line={"color": grid_color, "width": 2}, hoverinfo="skip", showlegend=False,
+        ))
+    for y in range(7):
+        fig.add_trace(go.Scatter3d(
+            x=[0, 7], y=[y, y], z=[0.04, 0.04], mode="lines",
+            line={"color": grid_color, "width": 2}, hoverinfo="skip", showlegend=False,
+        ))
 
+    tiles = view["tiles"]
+    selected_tile = next((tile for tile in tiles if tile["selected"]), None)
+    regular_tiles = [tile for tile in tiles if not tile["selected"]]
     fig.add_trace(go.Scatter3d(
-        x=[tile["x"] for tile in tiles],
-        y=[tile["y"] for tile in tiles],
-        z=[tile["height"] + 0.1 for tile in tiles],
-        text=[str(tile["day"]) for tile in tiles],
+        x=[tile["x"] for tile in regular_tiles],
+        y=[tile["y"] for tile in regular_tiles],
+        z=[0.1] * len(regular_tiles),
+        text=[str(tile["day"]) for tile in regular_tiles],
         mode="text",
         textfont={"size": 11, "color": "#E6EDF4"},
         hoverinfo="skip",
         showlegend=False,
     ))
+    if selected_tile:
+        fig.add_trace(go.Scatter3d(
+            x=[selected_tile["x"]],
+            y=[selected_tile["y"]],
+            z=[0.13],
+            text=[f"{selected_tile['day']}" + (" · HOJE" if selected_date == today else "")],
+            mode="text",
+            textfont={"size": 12, "color": "#42E8D5"},
+            hoverinfo="skip",
+            showlegend=False,
+        ))
 
     impact_style = {
         "HIGH": ("ALTO", "#FF5964", 10),
@@ -12669,6 +12649,15 @@ def _render_resumo_month_calendar_3d(events, today):
         points = [point for point in view["points"] if point["impact"] == impact]
         if not points:
             continue
+        stem_x, stem_y, stem_z = [], [], []
+        for point in points:
+            stem_x.extend([point["x"], point["x"], None])
+            stem_y.extend([point["y"], point["y"], None])
+            stem_z.extend([0.1, point["z"], None])
+        fig.add_trace(go.Scatter3d(
+            x=stem_x, y=stem_y, z=stem_z, mode="lines",
+            line={"color": color, "width": 4}, hoverinfo="skip", showlegend=False,
+        ))
         labels = [
             f"{point['currency']} · {point['label'][:14]}"
             if impact == "HIGH" and sum(item["day"] == point["day"] for item in view["points"]) <= 3 else ""
@@ -12681,7 +12670,7 @@ def _render_resumo_month_calendar_3d(events, today):
         fig.add_trace(go.Scatter3d(
             x=[point["x"] for point in points],
             y=[point["y"] for point in points],
-            z=[max(point["z"], next((tile["height"] for tile in tiles if tile["day"] == point["day"]), 0.08)) + 0.06 for point in points],
+            z=[point["z"] for point in points],
             mode="markers+text" if any(labels) else "markers",
             text=labels if any(labels) else None,
             textposition="top center",
@@ -12698,22 +12687,15 @@ def _render_resumo_month_calendar_3d(events, today):
             showlegend=True,
         ))
 
-    selected_tile = next((tile for tile in tiles if tile["day"] == selected_date.day), None)
     if selected_tile:
-        selected_points = [point for point in view["points"] if point["date"] == selected_date.isoformat()]
-        outline_z = max(
-            [selected_tile["height"] + 0.18]
-            + [point["z"] + 0.13 for point in selected_points]
-        )
         outline_x = [selected_tile["x"] - 0.43, selected_tile["x"] + 0.43, selected_tile["x"] + 0.43, selected_tile["x"] - 0.43, selected_tile["x"] - 0.43]
         outline_y = [selected_tile["y"] - 0.42, selected_tile["y"] - 0.42, selected_tile["y"] + 0.42, selected_tile["y"] + 0.42, selected_tile["y"] - 0.42]
         fig.add_trace(go.Scatter3d(
             x=outline_x,
             y=outline_y,
-            z=[outline_z] * len(outline_x),
-            mode="lines+markers",
+            z=[0.08] * len(outline_x),
+            mode="lines",
             line={"color": "#42E8D5", "width": 7},
-            marker={"size": 3, "color": "#42E8D5"},
             hoverinfo="skip",
             name="Dia selecionado",
             showlegend=False,
@@ -12729,11 +12711,11 @@ def _render_resumo_month_calendar_3d(events, today):
         scene={
             "bgcolor": "rgba(12,18,25,0.94)",
             "aspectmode": "manual",
-            "aspectratio": {"x": 1.55, "y": 1.2, "z": 0.78},
-            "camera": {"eye": {"x": 1.75, "y": -1.6, "z": 1.4}, "up": {"x": 0, "y": 0, "z": 1}},
+            "aspectratio": {"x": 1.55, "y": 1.2, "z": 0.62},
+            "camera": {"eye": {"x": 1.65, "y": -1.65, "z": 1.15}, "up": {"x": 0, "y": 0, "z": 1}},
             "xaxis": {"range": [0, 7], "tickvals": [i + 0.5 for i in range(7)], "ticktext": weekdays, "title": "", "showbackground": True, "backgroundcolor": "#10171F", "gridcolor": "#293746", "zeroline": False},
             "yaxis": {"range": [0, 6], "tickvals": [i + 0.5 for i in range(6)], "ticktext": [f"Sem {6 - i}" for i in range(6)], "title": "", "showbackground": True, "backgroundcolor": "#10171F", "gridcolor": "#293746", "zeroline": False},
-            "zaxis": {"range": [0, 3.15], "tickvals": [0.08, 0.63, 1.18, 1.73, 2.55], "ticktext": ["Base", "Baixo", "Médio", "Alto", "Evento alto"], "title": "", "showbackground": True, "backgroundcolor": "#10171F", "gridcolor": "#293746", "zeroline": False},
+            "zaxis": {"range": [0, 3], "tickvals": [0.1, 1.05, 1.8, 2.55], "ticktext": ["Base", "Baixo", "Médio", "Alto"], "title": "", "showbackground": True, "backgroundcolor": "#10171F", "gridcolor": "#293746", "zeroline": False},
         },
         uirevision=f"resumo-economic-month-{month_start.year}-{month_start.month}-{st.session_state[reset_key]}",
     )
@@ -12759,7 +12741,7 @@ def _render_resumo_month_calendar_3d(events, today):
         st.caption(
             f"{view['event_count']} evento(s) visível(is) em {view['event_days']} dia(s) · "
             f"alto {view['impact_counts'].get('HIGH', 0)} · médio {view['impact_counts'].get('MEDIUM', 0)} · "
-            "relevo e cor representam concentração de eventos pelo impacto publicado; não indicam direção do mercado."
+            "marcadores mais altos indicam maior impacto informado pela fonte."
         )
     else:
         st.info("Não há eventos do mês com estes filtros na cobertura disponível. Ajuste os filtros ou navegue para outro mês.")
