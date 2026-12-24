@@ -142,7 +142,9 @@ def _build_quote(
         "symbol": code,
         "source_symbol": code,
         "source": source,
-        "source_timestamp": source_timestamp or updated_at,
+        "source_timestamp": source_timestamp,
+        "timestamp_type": "market_timestamp" if source_timestamp else "retrieved_at",
+        "market_delay_seconds": age_seconds if source_timestamp else None,
         "age_seconds": age_seconds,
         "price": float(round(price, 3)),
         "high": float(round(price, 3)),
@@ -265,6 +267,17 @@ def filter_principal_di(quotes: list[dict[str, Any]], watched: tuple[str, ...] =
         if fallback_symbol and fallback_symbol in by_symbol:
             selected.append(_mark_as_fallback_contract(by_symbol[fallback_symbol], symbol))
     return selected
+
+
+def contracts_for_sidebar(payload: Any) -> list[dict[str, Any]]:
+    if not isinstance(payload, dict):
+        return []
+    rows = payload.get("contracts") or payload.get("principais") or []
+    if not isinstance(rows, list):
+        return []
+    from execution.di_curve import extract_di_contracts
+
+    return extract_di_contracts({"contracts": rows})
 
 
 def build_di_futuro_payload() -> dict[str, Any]:

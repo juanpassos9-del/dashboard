@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 from execution.market_data_engine import FRESHNESS_LIMITS_SECONDS, quote_age_seconds
+from execution.di_curve import extract_di_contracts
 
 try:
     from execution.lse_client import fetch_lse_quote
@@ -1016,7 +1017,8 @@ def fetch_global_data(save_file=True):
             "quote_router": "freshest_source",
             "sources": {},
         },
-        "categories": {}
+        "categories": {},
+        "di_curve": [],
     }
     
     # 3. Processa os dados para cada categoria
@@ -1062,17 +1064,28 @@ def fetch_global_data(save_file=True):
     if build_di_futuro_payload is not None:
         try:
             di_payload = build_di_futuro_payload()
-            di_quotes = di_payload.get("principais") or di_payload.get("contracts") or []
-            if di_quotes:
+            all_di_quotes = extract_di_contracts(di_payload)
+            principal_symbols = {
+                str(item.get("symbol") or "").upper()
+                for item in (di_payload.get("principais") or [])
+                if isinstance(item, dict)
+            }
+            di_quotes = [item for item in all_di_quotes if item.get("symbol") in principal_symbols] or all_di_quotes
+            if all_di_quotes:
                 results["categories"]["🇧🇷 DI FUTURO"] = di_quotes
+                results["di_curve"] = all_di_quotes
                 results["metadata"]["di_futuro_br"] = {
                     "updated_at": di_payload.get("updated_at"),
                     "source": di_payload.get("source"),
-                    "contracts": len(di_quotes),
+                    "contracts": len(all_di_quotes),
+                    "display_contracts": len(di_quotes),
+                    "fresh_contracts": sum(item.get("market_status") == "fresh" for item in all_di_quotes),
+                    "stale_contracts": sum(item.get("market_status") == "stale" for item in all_di_quotes),
+                    "unknown_timestamp_contracts": sum(item.get("market_status") == "unknown" for item in all_di_quotes),
                     "errors": di_payload.get("errors", []),
                 }
-                results["metadata"]["sources"][di_payload.get("source", "DI Futuro")] = len(di_quotes)
-                print(f"[+] DI Futuro BR: {len(di_quotes)} contratos carregados via {di_payload.get('source')}.")
+                results["metadata"]["sources"][di_payload.get("source", "DI Futuro")] = len(all_di_quotes)
+                print(f"[+] DI Futuro BR: {len(all_di_quotes)} contratos carregados; {len(di_quotes)} pontos principais no painel.")
         except Exception as e:
             print(f"[!] Erro ao carregar DI Futuro BR: {e}")
             

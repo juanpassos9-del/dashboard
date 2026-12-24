@@ -102,6 +102,40 @@ def test_fresh_quotes_with_more_than_five_minutes_skew_are_not_compared():
     assert any("alinhados em até 5 minutos" in note for note in brief["quality_notes"])
 
 
+def test_full_di_curve_variable_supplies_dynamic_reference_contracts():
+    current = NOW.isoformat()
+    markets = {
+        "metadata": {"generated_at_utc": current},
+        "di_curve": [
+            {
+                "symbol": symbol,
+                "rate": rate,
+                "change": 0.3,
+                "maturity": maturity,
+                "source_timestamp": current,
+            }
+            for symbol, rate, maturity in (
+                ("DI1F27", 13.0, "01/01/2027"),
+                ("DI1F28", 12.8, "01/01/2028"),
+                ("DI1F29", 12.6, "01/01/2029"),
+                ("DI1F30", 12.4, "01/01/2030"),
+            )
+        ],
+        "categories": {},
+    }
+
+    brief = build_terminal_market_brief(
+        markets,
+        {"regime": "Curva DI abrindo", "median_change": 0.3},
+        None,
+        None,
+        now=NOW,
+    )
+
+    assert any("DI: Curva DI abrindo" in line for line in brief["evidence"])
+    assert not any("Curva DI incompleta" in note for note in brief["quality_notes"])
+
+
 def test_empty_brief_and_age_format_are_explicit():
     brief = build_terminal_market_brief(None, None, None, None)
 

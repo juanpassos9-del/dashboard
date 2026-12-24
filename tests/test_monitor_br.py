@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from execution import monitor_br
 from execution.monitor_br import _br_calendar_snapshot, _calendar_event_reading, _flow_snapshot, _focus_snapshot, _market_asset, _series_reading
 
@@ -115,3 +117,30 @@ def test_monitor_payload_includes_monetary_policy_documents_and_horizon(monkeypa
     assert payload["monetary_policy"]["selic"]["value"] == 15.0
     assert payload["monetary_policy"]["focus_horizons"]["2026"]["IPCA"]["value"] == 4.3
     assert payload["monetary_policy"]["documents"][0]["title"] == "Ata recente"
+
+
+def test_monitor_br_keeps_all_sorted_di_contracts_and_uses_fresh_front(monkeypatch):
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(monitor_br, "_fetch_bcb_series", lambda series_id, count: [])
+    monkeypatch.setattr(monitor_br, "_fetch_ibge_ipca", lambda: None)
+    monkeypatch.setattr("execution.monitor_br_history.fetch_monitor_br_history", lambda: {"series": [], "errors": []})
+    monkeypatch.setattr("execution.monetary_policy.fetch_copom_documents", lambda: [])
+    month_codes = "FGHJKMNQUVXZ"
+    contracts = []
+    for index in range(40):
+        year = now.year + 2 + index // 12
+        month = index % 12 + 1
+        contracts.append({
+            "symbol": f"DI1{month_codes[month - 1]}{year % 100:02d}",
+            "rate": 12.0 + index / 100,
+            "change": 0.1,
+            "maturity": f"{year}-{month:02d}-01",
+            "source_timestamp": now.isoformat(),
+        })
+
+    payload = monitor_br.build_monitor_br_payload(di={"contracts": contracts, "source": "InfoMoney DI"})
+
+    assert len(payload["di_curve"]) == 40
+    assert payload["di_curve"][0]["symbol"] == contracts[0]["symbol"]
+    assert payload["derived"]["front_di"] == contracts[0]["rate"]
+    assert all(item["market_status"] == "fresh" for item in payload["di_curve"])

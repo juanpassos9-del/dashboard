@@ -31,6 +31,7 @@ except Exception:
         return {}
 
 from execution.quote_freshness import quote_freshness_label
+from execution.di_curve import di_curve_representatives, extract_di_contracts
 from execution.page_access import enforce_page_access, pages_for_user
 from execution.market_quote_refresh import MarketQuoteRefreshCoordinator
 from execution.market_realtime import apply_global_realtime_overlay, global_market_subscriptions
@@ -1193,56 +1194,72 @@ def _find_global_asset(global_data, names_or_symbols):
 
 def build_di_brasil_regime(global_data):
     """Leitura deterministica da curva DI Futuro BR usando mercados_globais."""
-    tenors = {
-        "DI1F27": _find_global_asset(global_data, ["DI1F27", "DI1F27 (DI Futuro)"]),
-        "DI1F29": _find_global_asset(global_data, ["DI1F29", "DI1F29 (DI Futuro)"]),
-        "DI1F32": _find_global_asset(global_data, ["DI1F32", "DI1F32 (DI Futuro)"]),
-        "DI1F40": _find_global_asset(global_data, ["DI1F40", "DI1F39"]),
-    }
-    values = {}
-    changes = {}
-    labels = {}
-    for key, item in tenors.items():
-        if not item:
-            continue
-        try:
-            values[key] = float(item.get("price"))
-            changes[key] = float(item.get("change", 0) or 0)
-            labels[key] = str(item.get("symbol") or key)
-        except Exception:
-            continue
-
-    if len(values) < 3:
+    curve = extract_di_contracts(global_data)
+    if not curve:
         return None
 
-    short = values.get("DI1F27")
-    mid = values.get("DI1F29")
-    long = values.get("DI1F32") or values.get("DI1F40")
-    tail = values.get("DI1F40") or values.get("DI1F32")
-    slope_32_27 = (values.get("DI1F32", long) - short) * 100 if short is not None and long is not None else None
-    slope_tail_27 = (tail - short) * 100 if short is not None and tail is not None else None
-    avg_change = sum(changes.values()) / len(changes) if changes else 0.0
-    long_change = changes.get("DI1F32", changes.get("DI1F40", 0.0))
-    short_change = changes.get("DI1F27", 0.0)
-    steepening = long_change - short_change
+    values = {row["symbol"]: row["rate"] for row in curve}
+    changes = {}
+    labels = {}
+    for row in curve:
+        labels[row["symbol"]] = str(row.get("symbol") or "DI")
+        try:
+            changes[row["symbol"]] = float(row.get("change", 0) or 0)
+        except (TypeError, ValueError):
+            continue
 
-    if avg_change >= 0.25 and steepening >= 0.15:
+    fresh_curve = [row for row in curve if row.get("market_status") == "fresh"]
+    fresh_changes = []
+    for row in fresh_curve:
+        try:
+            fresh_changes.append(float(row.get("change")))
+        except (TypeError, ValueError):
+            continue
+    enough_fresh_data = len(fresh_curve) >= 3 and len(fresh_changes) >= 3
+    references = di_curve_representatives(fresh_curve if enough_fresh_data else curve)
+    front = references.get("front") or {}
+    middle = references.get("middle") or {}
+    back = references.get("long") or {}
+    short_rate = front.get("rate")
+    long_rate = back.get("rate")
+    slope_bps = (long_rate - short_rate) * 100 if short_rate is not None and long_rate is not None else None
+
+    avg_change = sum(fresh_changes) / len(fresh_changes) if enough_fresh_data else None
+    sorted_changes = sorted(fresh_changes)
+    median_change = (
+        (sorted_changes[len(sorted_changes) // 2 - 1] + sorted_changes[len(sorted_changes) // 2]) / 2
+        if len(sorted_changes) % 2 == 0 and sorted_changes
+        else sorted_changes[len(sorted_changes) // 2] if sorted_changes else None
+    ) if enough_fresh_data else None
+    short_change = float(front.get("change", 0) or 0) if enough_fresh_data else None
+    long_change = float(back.get("change", 0) or 0) if enough_fresh_data else None
+    steepening = long_change - short_change if short_change is not None and long_change is not None else None
+
+    if not enough_fresh_data:
+        regime = "DI sem atualização recente"
+        bias = f"{len(fresh_curve)} de {len(curve)} contratos com negócio nos últimos 30 minutos"
+        color = "#94A3B8"
+    elif median_change is None:
+        regime = "DI sem variação disponível"
+        bias = "há taxas, mas não há variação recente confiável para classificar o movimento"
+        color = "#94A3B8"
+    elif median_change >= 0.25 and steepening is not None and steepening >= 0.15:
         regime = "Bear Steepening BR"
         bias = "risco domestico/fiscal pressionando a ponta longa"
         color = "#FF4B4B"
-    elif avg_change >= 0.20:
+    elif median_change >= 0.20:
         regime = "Curva DI abrindo"
         bias = "mercado exige premio maior de juros Brasil"
         color = "#FF9800"
-    elif avg_change <= -0.20 and steepening <= -0.10:
+    elif median_change <= -0.20 and steepening is not None and steepening <= -0.10:
         regime = "Bull Flattening BR"
         bias = "alivio de juros com ponta longa fechando mais"
         color = "#00FFA3"
-    elif avg_change <= -0.20:
+    elif median_change <= -0.20:
         regime = "Curva DI fechando"
         bias = "alivio em juros domesticos"
         color = "#00FFA3"
-    elif slope_32_27 is not None and slope_32_27 >= 65:
+    elif slope_bps is not None and slope_bps >= 65:
         regime = "Premio longo elevado"
         bias = "curva inclinada; atencao a fiscal, DXY e treasuries"
         color = "#FF9800"
@@ -1256,13 +1273,13 @@ def build_di_brasil_regime(global_data):
     dxy = _find_global_asset(global_data, ["DXY (DÓLAR INDEX)", "DX-Y.NYB", "DXY"])
     spreads = {}
     try:
-        if us02y and short is not None:
-            spreads["DI1F27_US02Y"] = (short - float(us02y.get("price"))) * 100
+        if enough_fresh_data and us02y and short_rate is not None:
+            spreads["DI_SHORT_US02Y"] = (short_rate - float(us02y.get("price"))) * 100
     except Exception:
         pass
     try:
-        if us10y and long is not None:
-            spreads["DI1F32_US10Y"] = (long - float(us10y.get("price"))) * 100
+        if enough_fresh_data and us10y and long_rate is not None:
+            spreads["DI_LONG_US10Y"] = (long_rate - float(us10y.get("price"))) * 100
     except Exception:
         pass
 
@@ -1273,9 +1290,18 @@ def build_di_brasil_regime(global_data):
         "values": values,
         "changes": changes,
         "labels": labels,
-        "slope_32_27_bps": slope_32_27,
-        "slope_tail_27_bps": slope_tail_27,
+        "curve": curve,
+        "front_symbol": front.get("symbol"),
+        "middle_symbol": middle.get("symbol"),
+        "long_symbol": back.get("symbol"),
+        "front_rate": short_rate,
+        "long_rate": long_rate,
+        "contract_count": len(curve),
+        "fresh_contract_count": len(fresh_curve),
+        "data_state": "fresh" if enough_fresh_data else "stale_or_unknown",
+        "slope_bps": slope_bps if enough_fresh_data else None,
         "avg_change": avg_change,
+        "median_change": median_change,
         "steepening": steepening,
         "spreads": spreads,
         "dxy_change": dxy.get("change") if isinstance(dxy, dict) else None,
@@ -1301,26 +1327,29 @@ def render_di_brasil_regime_panel(global_data=None, compact=False):
 
     values = regime["values"]
     changes = regime["changes"]
-    labels = regime["labels"]
     color = regime["color"]
+    representatives = di_curve_representatives(regime.get("curve") or [])
     cards = []
-    for key in ["DI1F27", "DI1F29", "DI1F32", "DI1F40"]:
-        if key not in values:
+    for role, label in (("front", "Curto"), ("middle", "Meio"), ("long", "Longo")):
+        item = representatives.get(role)
+        if not item:
             continue
-        chg = changes.get(key, 0.0)
-        chg_color = "#00FFA3" if chg < 0 else "#FF4B4B" if chg > 0 else "#94A3B8"
-        label = html.escape(labels.get(key, key))
+        symbol = str(item.get("symbol"))
+        value = values.get(symbol)
+        change = changes.get(symbol)
+        chg_color = "#00FFA3" if change is not None and change < 0 else "#FF4B4B" if change is not None and change > 0 else "#94A3B8"
+        change_text = f"{change:+.2f}%" if change is not None and regime.get("data_state") == "fresh" else "horário indisponível/atrasado"
         cards.append(
-            f'<div class="di-card"><span>{label}</span><b>{fmt_pct(values.get(key))}</b>'
-            f'<em style="color:{chg_color};">{chg:+.2f}%</em></div>'
+            f'<div class="di-card"><span>{label} · {html.escape(symbol)}</span><b>{fmt_pct(value)}</b>'
+            f'<em style="color:{chg_color};">{html.escape(change_text)}</em></div>'
         )
 
     spreads = regime.get("spreads", {})
     spread_text = []
-    if spreads.get("DI1F27_US02Y") is not None:
-        spread_text.append(f"DI27-US02Y {fmt_bps(spreads['DI1F27_US02Y'])}")
-    if spreads.get("DI1F32_US10Y") is not None:
-        spread_text.append(f"DI32-US10Y {fmt_bps(spreads['DI1F32_US10Y'])}")
+    if spreads.get("DI_SHORT_US02Y") is not None:
+        spread_text.append(f"DI curto-US02Y {fmt_bps(spreads['DI_SHORT_US02Y'])}")
+    if spreads.get("DI_LONG_US10Y") is not None:
+        spread_text.append(f"DI longo-US10Y {fmt_bps(spreads['DI_LONG_US10Y'])}")
     dxy_text = ""
     if regime.get("dxy_change") is not None:
         try:
@@ -1335,7 +1364,7 @@ def render_di_brasil_regime_panel(global_data=None, compact=False):
 .di-regime-title{{font-size:.72rem;color:#93C5FD;font-weight:950;letter-spacing:.08em;text-transform:uppercase;}}
 .di-regime-main{{font-size:1.05rem;color:#F8FAFC;font-weight:950;margin-top:2px;}}
 .di-regime-sub{{font-size:.74rem;color:#94A3B8;font-weight:800;margin-top:3px;}}
-.di-card-grid{{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:11px;}}
+.di-card-grid{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:11px;}}
 .di-card{{background:#0F172A;border:1px solid #1E293B;border-radius:7px;padding:8px 9px;min-width:0;}}
 .di-card span{{display:block;color:#94A3B8;font-size:.64rem;font-weight:900;}}
 .di-card b{{display:block;color:#F8FAFC;font-size:1.05rem;line-height:1.1;margin-top:2px;}}
@@ -1350,7 +1379,8 @@ def render_di_brasil_regime_panel(global_data=None, compact=False):
 <div class="di-regime-sub">{html.escape(regime['bias'])}</div>
 </div>
 <div class="di-regime-sub" style="text-align:right;">
-Inclinação DI32-DI27 <b style="color:#E5E7EB;">{fmt_bps(regime.get('slope_32_27_bps'))}</b><br>
+Inclinação longo-curto <b style="color:#E5E7EB;">{fmt_bps(regime.get('slope_bps'))}</b><br>
+{regime.get('fresh_contract_count', 0)}/{regime.get('contract_count', 0)} contratos atualizados · corte 30 min<br>
 {' | '.join(spread_text) or 'Spreads EUA aguardando dados'}{html.escape(dxy_text)}
 </div>
 </div>
@@ -8379,8 +8409,10 @@ def pagina_renda_fixa_br():
         di_payload = fetch_di_futuro_cached_for_ui() or {}
         di_rows = di_payload.get("principais") or []
     except Exception:
+        di_payload = {}
         di_rows = []
-    di_front = next((item for item in di_rows if item.get("symbol") == "DI1F27"), di_rows[0] if di_rows else {})
+    full_di_contracts = extract_di_contracts(di_payload)
+    di_front = full_di_contracts[0] if full_di_contracts else (di_rows[0] if di_rows else {})
 
     metric_cols = st.columns(4)
     with metric_cols[0]:
@@ -8388,7 +8420,8 @@ def pagina_renda_fixa_br():
         st.caption(f"BCB SGS 432 · {selic.get('date', 'data indisponível')}")
     with metric_cols[1]:
         st.metric("DI curto", f"{float(di_front.get('rate', di_front.get('price'))):.2f}%" if di_front and di_front.get("rate", di_front.get("price")) is not None else "--")
-        st.caption(f"{di_front.get('symbol', 'DI Futuro')} · {di_payload.get('source', 'fonte indisponível')}")
+        di_front_state = {"fresh": "atual", "stale": "atrasado", "unknown": "horário indisponível"}.get(di_front.get("market_status"), "horário indisponível")
+        st.caption(f"{di_front.get('symbol', 'DI Futuro')} · {di_payload.get('source', 'fonte indisponível')} · {di_front_state}")
     with metric_cols[2]:
         ipca_rows = [row for row in rows if "IPCA" in row["title"].upper() and row["date"] == source_date]
         longest_ipca = max(ipca_rows, key=lambda row: row["maturity"], default={})
@@ -8404,7 +8437,7 @@ def pagina_renda_fixa_br():
 
     from execution.renda_fixa_br import build_fixed_income_intelligence
 
-    all_di_contracts = di_payload.get("contracts") or di_rows
+    all_di_contracts = full_di_contracts or di_rows
     intelligence = build_fixed_income_intelligence(
         payload,
         all_di_contracts,
@@ -8975,8 +9008,16 @@ def pagina_monitor_br():
     st.markdown("### Curva de juros futuros · DI")
     curve = payload.get("di_curve") or []
     if curve:
-        curve_rows = [{"Contrato": item.get("symbol"), "Taxa (%)": item.get("rate", item.get("price")), "Vencimento": item.get("maturity"), "Último negócio": item.get("last_trade"), "Fonte": item.get("source")} for item in curve]
+        curve_rows = [{
+            "Contrato": item.get("symbol"),
+            "Taxa (%)": item.get("rate", item.get("price")),
+            "Vencimento": item.get("maturity") or item.get("maturity_date"),
+            "Último negócio": item.get("last_trade") or item.get("source_timestamp") or "horário indisponível",
+            "Estado": {"fresh": "Atual", "stale": "Atrasado", "unknown": "Horário indisponível"}.get(item.get("market_status"), "Horário indisponível"),
+            "Fonte": item.get("source"),
+        } for item in curve]
         st.dataframe(pd.DataFrame(curve_rows), use_container_width=True, hide_index=True)
+        st.caption(f"{sum(item.get('market_status') == 'fresh' for item in curve)} de {len(curve)} contratos com negócio nos últimos 30 minutos.")
         spread = derived.get("selic_di_spread_pp")
         if spread is not None:
             st.caption(f"DI de vértice curto menos Selic meta: {fmt(spread, ' p.p.', 3)}. É diferença entre taxas, não previsão direta da próxima decisão do Copom.")
@@ -9471,6 +9512,16 @@ def sidebar_mercados():
         categories = global_data
         last_upd = "---"
 
+    try:
+        from execution.fetch_di_futuro import contracts_for_sidebar
+
+        di_rows = contracts_for_sidebar(fetch_di_futuro_cached_for_ui())
+        if di_rows:
+            categories = dict(categories)
+            categories["🇧🇷 DI FUTURO"] = di_rows
+    except Exception as exc:
+        print(f"[WARN] Curva completa de DI indisponível no painel lateral: {exc}")
+
     def remember_sidebar_quotes(category_map):
         now_ts = time.time()
         history = st.session_state.setdefault("sidebar_quote_history", {})
@@ -9674,6 +9725,7 @@ def sidebar_mercados():
         .sidebar-quote-source { display:inline-block; margin-left:4px; padding:1px 3px; border-radius:2px; font-size:.48rem; line-height:1.2; font-weight:900; vertical-align:1px; color:#9AA6B2; background:#1A222D; }
         .sidebar-quote-source.ws { color:#00E5A8; background:rgba(0,229,168,.10); }
         .sidebar-quote-source.pending { color:#F5B942; background:rgba(245,185,66,.10); }
+        .sidebar-quote-source.stale { color:#FFB86B; background:rgba(255,184,107,.12); }
         .sidebar-quote-price { text-align:right; white-space:nowrap; color:#F8FAFC; font-size:.76rem; font-weight:850; }
         .sidebar-quote-change { text-align:right; white-space:nowrap; font-size:.70rem; font-weight:900; }
         .sidebar-quote-extended { text-align:right; white-space:nowrap; font-size:.70rem; font-weight:900; }
@@ -9764,6 +9816,19 @@ def sidebar_mercados():
                 str(item.get("change_basis") or ""),
                 str(item.get("mapping_note") or ""),
             ]
+            is_di_quote = "DI FUTURO" in str(cat_name).upper()
+            try:
+                quote_age = float(item.get("age_seconds"))
+            except (TypeError, ValueError):
+                quote_age = None
+            if is_di_quote:
+                last_trade = item.get("last_trade") or item.get("source_timestamp")
+                if last_trade:
+                    source_details.append(f"Último negócio: {last_trade}")
+                if quote_age is not None and math.isfinite(quote_age):
+                    age_minutes = max(0, int(quote_age // 60))
+                    age_label = f"{age_minutes // 60}h {age_minutes % 60}min" if age_minutes >= 60 else f"{age_minutes}min"
+                    source_details.append(f"idade: {age_label}")
             item_source = html.escape(" | ".join(value for value in source_details if value))
             if item.get("realtime_pending_instrument"):
                 item_source += html.escape(f" | WS aguardando: {item['realtime_pending_instrument']}")
@@ -9777,6 +9842,9 @@ def sidebar_mercados():
                 else "REST" if source_name else "SNAP"
             )
             source_class = "ws" if live_tick else "pending" if pending_quote or item.get("realtime_pending") else "rest"
+            if is_di_quote and quote_age is not None and math.isfinite(quote_age) and quote_age > 30 * 60:
+                source_short = "ATR"
+                source_class = "stale"
             source_marker = (
                 f'<span class="sidebar-quote-source {source_class}" title="Fonte: {html.escape(source_name or "snapshot", quote=True)}">{source_short}</span>'
             )

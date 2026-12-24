@@ -7,6 +7,8 @@ import math
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from execution.di_curve import di_curve_representatives, extract_di_contracts
+
 
 EXCEL_ERROR_SENTINELS = {-2146826246}
 RTD_RECEIVE_STALE_SECONDS = 15
@@ -204,7 +206,11 @@ def build_terminal_market_brief(
     divergences: list[str] = []
     quality_notes: list[str] = []
     di_direction = None
-    di_items = [pick("DI1F27"), pick("DI1F29"), pick("DI1F32")]
+    di_curve = extract_di_contracts(global_data, now=now)
+    di_references = di_curve_representatives(di_curve)
+    di_items = [di_references.get(role) for role in ("front", "middle", "long")]
+    if not all(di_items):
+        di_items = [pick("DI1F27"), pick("DI1F29"), pick("DI1F32")]
     di_qualities = [assess_market_quote(item, now, snapshot_age) for item in di_items]
     di_fresh = len(di_qualities) == 3 and all(item["state"] == "fresh" for item in di_qualities) and snapshot_state == "fresh"
     if snapshot_state != "fresh":
@@ -213,13 +219,15 @@ def build_terminal_market_brief(
         quality_notes.append("Curva DI incompleta, sem timestamp, ou fora da janela de frescor; sem confirmação intradiária pelo DI.")
     if di_regime:
         regime = str(di_regime.get("regime") or "DI sem classificação")
-        avg_change = _finite_number(di_regime.get("avg_change"))
+        avg_change = _finite_number(di_regime.get("median_change"))
+        if avg_change is None:
+            avg_change = _finite_number(di_regime.get("avg_change"))
         if di_fresh and avg_change is not None and avg_change >= 0.20:
             di_direction = "abrindo"
-            evidence.append(f"DI: {regime}; variação média dos contratos {avg_change:+.2f}% (dados do snapshot).")
+            evidence.append(f"DI: {regime}; variação mediana dos contratos {avg_change:+.2f}% (dados do snapshot).")
         elif di_fresh and avg_change is not None and avg_change <= -0.20:
             di_direction = "fechando"
-            evidence.append(f"DI: {regime}; variação média dos contratos {avg_change:+.2f}% (dados do snapshot).")
+            evidence.append(f"DI: {regime}; variação mediana dos contratos {avg_change:+.2f}% (dados do snapshot).")
         else:
             evidence.append(f"DI: {regime}; direção não classificada como intradiária confiável por frescor insuficiente.")
 

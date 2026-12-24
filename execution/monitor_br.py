@@ -12,6 +12,8 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+from execution.di_curve import extract_di_contracts
+
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 CACHE_PATH = ROOT_DIR / ".tmp" / "monitor_br.json"
@@ -380,10 +382,8 @@ def build_monitor_br_payload(global_data: Any = None, focus: Any = None, di: Any
         "IBOV": _market_asset(global_data, ("^BVSP", "IBOV", "IBOVESPA")),
         "USD/BRL": _market_asset(global_data, ("USDBRL=X", "BRL=X", "USD/BRL", "USDBRL")),
     }
-    di_contracts = (di or {}).get("principais", []) if isinstance(di, dict) else []
-    di_contracts = di_contracts or ((di or {}).get("contracts", []) if isinstance(di, dict) else [])
-    di_by_symbol = {str(item.get("symbol")): item for item in di_contracts if isinstance(item, dict)}
-    curve = [di_by_symbol[symbol] for symbol in ("DI1F27", "DI1F28", "DI1F29", "DI1F31", "DI1F32", "DI1F40") if symbol in di_by_symbol]
+    curve = extract_di_contracts(di)
+    fresh_curve = [item for item in curve if item.get("market_status") == "fresh"]
 
     selic = _series_reading(observations.get("selic", []), "selic")
     ipca = _series_reading(observations.get("ipca", []), "ipca")
@@ -395,7 +395,7 @@ def build_monitor_br_payload(global_data: Any = None, focus: Any = None, di: Any
         copom_documents = []
         errors.append(f"Publicações do Copom: {type(exc).__name__}: {exc}")
     current_selic = selic.get("value")
-    front_di = _number(curve[0].get("rate", curve[0].get("price"))) if curve else None
+    front_di = _number(fresh_curve[0].get("rate", fresh_curve[0].get("price"))) if fresh_curve else None
     selic_di_spread = round(front_di - current_selic, 3) if front_di is not None and current_selic is not None else None
     calendar_br = _br_calendar_snapshot(
         [
