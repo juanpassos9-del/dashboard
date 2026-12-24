@@ -11338,36 +11338,45 @@ def _render_resumo_day_calendar_brief(events, today, now, global_data):
         st.caption(f"Mais {hidden} evento(s) importante(s) de hoje no calendário completo abaixo.")
 
 
-def _render_resumo_stock_heatmap(data_source):
-    config = json.dumps({
-        "exchanges": [],
-        "dataSource": data_source,
-        "grouping": "sector",
-        "blockSize": "market_cap_basic",
-        "blockColor": "change",
-        "locale": "br",
-        "symbolUrl": "",
-        "colorTheme": "dark",
-        "hasTopBar": False,
-        "isDataSetEnabled": False,
-        "isZoomEnabled": True,
-        "hasSymbolTooltip": True,
-        "isMonoSize": False,
-        "width": "100%",
-        "height": "100%",
-    })
+def _render_resumo_stock_heatmaps():
+    def widget_markup(data_source):
+        config = json.dumps({
+            "exchanges": [],
+            "dataSource": data_source,
+            "grouping": "sector",
+            "blockSize": "market_cap_basic",
+            "blockColor": "change",
+            "locale": "br",
+            "symbolUrl": "",
+            "colorTheme": "dark",
+            "hasTopBar": False,
+            "isDataSetEnabled": False,
+            "isZoomEnabled": True,
+            "hasSymbolTooltip": True,
+            "isMonoSize": False,
+            "width": "100%",
+            "height": "100%",
+        })
+        return f"""
+        <div class="tradingview-widget-container" style="height:760px;width:100%;margin:0 0 4px;">
+          <div class="tradingview-widget-container__widget" style="height:calc(100% - 22px);width:100%;"></div>
+          <div class="tradingview-widget-copyright" style="font-size:10px;color:#7f8c9b;padding-top:2px;">
+            <a href="https://www.tradingview.com/heatmap/stock/" rel="noopener nofollow" target="_blank" style="color:#7f8c9b;">Stock Heatmap</a> by TradingView
+          </div>
+          <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-stock-heatmap.js" async>
+            {config}
+          </script>
+        </div>
+        """
+
     widget_html = f"""
-    <div class="tradingview-widget-container" style="height:620px;width:100%;margin:0;">
-      <div class="tradingview-widget-container__widget" style="height:calc(100% - 24px);width:100%;"></div>
-      <div class="tradingview-widget-copyright" style="font-size:10px;color:#7f8c9b;padding-top:3px;">
-        <a href="https://www.tradingview.com/heatmap/stock/" rel="noopener nofollow" target="_blank" style="color:#7f8c9b;">Stock Heatmap</a> by TradingView
-      </div>
-      <script type="text/javascript" src="https://s3.tradingview.com/external-embedding/embed-widget-stock-heatmap.js" async>
-        {config}
-      </script>
-    </div>
+    <style>
+      html, body {{ margin:0; padding:0; background:transparent; overflow:hidden; }}
+    </style>
+    {widget_markup("SPX500")}
+    {widget_markup("IBOVESPA")}
     """
-    components.html(widget_html, height=628, scrolling=False)
+    components.html(widget_html, height=1528, scrolling=False)
 
 
 @st.fragment(run_every=10)
@@ -11684,8 +11693,7 @@ def render_resumo_daily_analysis(calendar_events=None, calendar_today=None):
             )
         else:
             st.info("Mapa Cross-Asset aguardando movimentos com referência disponível.")
-        _render_resumo_stock_heatmap("SPX500")
-        _render_resumo_stock_heatmap("IBOVESPA")
+        _render_resumo_stock_heatmaps()
 
         fig = make_subplots(
             rows=4, cols=1, shared_xaxes=False, vertical_spacing=0.10,
