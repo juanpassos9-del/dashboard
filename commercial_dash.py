@@ -11358,7 +11358,7 @@ def _render_resumo_stock_heatmaps():
             "height": "100%",
         })
         return f"""
-        <div class="tradingview-widget-container" style="height:760px;width:100%;margin:0 0 4px;">
+        <div class="tradingview-widget-container" style="height:900px;width:100%;margin:0 0 4px;">
           <div class="tradingview-widget-container__widget" style="height:calc(100% - 22px);width:100%;"></div>
           <div class="tradingview-widget-copyright" style="font-size:10px;color:#7f8c9b;padding-top:2px;">
             <a href="https://www.tradingview.com/heatmap/stock/" rel="noopener nofollow" target="_blank" style="color:#7f8c9b;">Stock Heatmap</a> by TradingView
@@ -11376,7 +11376,7 @@ def _render_resumo_stock_heatmaps():
     {widget_markup("SPX500")}
     {widget_markup("IBOVESPA")}
     """
-    components.html(widget_html, height=1528, scrolling=False)
+    components.html(widget_html, height=1808, scrolling=False)
 
 
 @st.fragment(run_every=10)
