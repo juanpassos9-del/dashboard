@@ -11338,8 +11338,7 @@ def _render_resumo_day_calendar_brief(events, today, now, global_data):
         st.caption(f"Mais {hidden} evento(s) importante(s) de hoje no calendário completo abaixo.")
 
 
-def _render_resumo_stock_heatmap(title, data_source):
-    st.markdown(f"#### {html.escape(title)}")
+def _render_resumo_stock_heatmap(data_source):
     config = json.dumps({
         "exchanges": [],
         "dataSource": data_source,
@@ -11358,7 +11357,7 @@ def _render_resumo_stock_heatmap(title, data_source):
         "height": "100%",
     })
     widget_html = f"""
-    <div class="tradingview-widget-container" style="height:470px;width:100%;">
+    <div class="tradingview-widget-container" style="height:620px;width:100%;margin:0;">
       <div class="tradingview-widget-container__widget" style="height:calc(100% - 24px);width:100%;"></div>
       <div class="tradingview-widget-copyright" style="font-size:10px;color:#7f8c9b;padding-top:3px;">
         <a href="https://www.tradingview.com/heatmap/stock/" rel="noopener nofollow" target="_blank" style="color:#7f8c9b;">Stock Heatmap</a> by TradingView
@@ -11368,7 +11367,7 @@ def _render_resumo_stock_heatmap(title, data_source):
       </script>
     </div>
     """
-    components.html(widget_html, height=480, scrolling=False)
+    components.html(widget_html, height=628, scrolling=False)
 
 
 @st.fragment(run_every=10)
@@ -11662,7 +11661,6 @@ def render_resumo_daily_analysis(calendar_events=None, calendar_today=None):
             st.caption(f"WebSocket fresco: {available_live}/{len(RESUMO_FOCUS_ASSETS)} ativos. Perpétuos sintéticos são proxies, não cotações oficiais à vista.")
 
     with cross_col:
-        st.markdown("### Leitura cruzada")
         from execution.summary_cross_asset_map import build_cross_asset_figure, build_cross_asset_rows
 
         cross_asset_classes = (
@@ -11676,16 +11674,8 @@ def render_resumo_daily_analysis(calendar_events=None, calendar_today=None):
             ("Volatilidade", ("VIX",)),
         )
         cross_asset_rows = build_cross_asset_rows(changes, cross_asset_classes)
-        st.markdown("#### Mapa Cross-Asset 3D")
-        available_classes = list(dict.fromkeys(row["class"] for row in cross_asset_rows))
-        map_class = st.selectbox(
-            "Classe no mapa",
-            ["Todas", *available_classes],
-            key="resumo_cross_asset_map_class",
-            label_visibility="collapsed",
-        )
         if cross_asset_rows:
-            cross_asset_fig = build_cross_asset_figure(cross_asset_rows, map_class)
+            cross_asset_fig = build_cross_asset_figure(cross_asset_rows, "Todas")
             st.plotly_chart(
                 cross_asset_fig,
                 use_container_width=True,
@@ -11694,8 +11684,8 @@ def render_resumo_daily_analysis(calendar_events=None, calendar_today=None):
             )
         else:
             st.info("Mapa Cross-Asset aguardando movimentos com referência disponível.")
-        _render_resumo_stock_heatmap("Ações dos EUA · S&P 500", "SPX500")
-        _render_resumo_stock_heatmap("Ações do Brasil · Ibovespa", "IBOVESPA")
+        _render_resumo_stock_heatmap("SPX500")
+        _render_resumo_stock_heatmap("IBOVESPA")
 
         fig = make_subplots(
             rows=4, cols=1, shared_xaxes=False, vertical_spacing=0.10,
