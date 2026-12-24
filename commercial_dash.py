@@ -11737,6 +11737,8 @@ def render_resumo_daily_analysis(calendar_events=None, calendar_today=None):
                 st.caption("Movimentos de ouro e petróleo não identificam, isoladamente, causa nem direção futura.")
             st.caption(f"WebSocket fresco: {available_live}/{len(RESUMO_FOCUS_ASSETS)} ativos. Perpétuos sintéticos são proxies, não cotações oficiais à vista.")
 
+        _render_resumo_week_calendar_3d(calendar_events)
+
     with cross_col:
         from execution.summary_cross_asset_map import build_cross_asset_figure, build_cross_asset_rows
 
@@ -12434,15 +12436,12 @@ def _render_resumo_calendar_panel_live(events, today, global_data):
 
 
 @st.fragment(run_every=60)
-def _render_resumo_week_calendar_3d(events, today):
-    from datetime import date, timedelta
+def _render_resumo_week_calendar_3d(events):
+    from datetime import timedelta
 
     import plotly.graph_objects as go
 
-    from execution.summary_calendar import (
-        merge_summary_calendar_updates,
-        summary_calendar_country,
-    )
+    from execution.summary_calendar import merge_summary_calendar_updates
     from execution.summary_month_3d import (
         build_glass_grid_geometry,
         build_week_calendar_view,
@@ -12450,52 +12449,9 @@ def _render_resumo_week_calendar_3d(events, today):
     )
 
     today = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
-    current_week_start = today - timedelta(days=today.weekday())
-    week_key = "resumo_week_calendar_start"
-    seen_today_key = "resumo_week_calendar_seen_today"
-    if st.session_state.get(seen_today_key) != today.isoformat():
-        st.session_state[week_key] = current_week_start
-        st.session_state[seen_today_key] = today.isoformat()
-        st.session_state[f"resumo_week_calendar_day_{current_week_start.isoformat()}"] = today
-    if not isinstance(st.session_state.get(week_key), date):
-        st.session_state[week_key] = current_week_start
-    week_start = st.session_state[week_key]
-    selected_day_key = f"resumo_week_calendar_day_{week_start.isoformat()}"
+    selected_date = today
+    week_start = today - timedelta(days=today.weekday())
     week_days = [week_start + timedelta(days=offset) for offset in range(7)]
-    default_day = today if today in week_days else week_start
-    if st.session_state.get(selected_day_key) not in week_days:
-        st.session_state[selected_day_key] = default_day
-    reset_key = "resumo_week_calendar_reset"
-    st.session_state.setdefault(reset_key, 0)
-
-    st.markdown("### Calendário econômico · semana")
-    nav_cols = st.columns([0.08, 0.40, 0.10, 0.16, 0.26], gap="small")
-    with nav_cols[0]:
-        if st.button("‹", key="resumo_week_prev", help="Semana anterior", use_container_width=True):
-            week_start -= timedelta(days=7)
-            st.session_state[week_key] = week_start
-            st.session_state[f"resumo_week_calendar_day_{week_start.isoformat()}"] = week_start
-    with nav_cols[1]:
-        st.markdown(f"**{week_start:%d/%m} – {week_start + timedelta(days=6):%d/%m/%Y}**")
-    with nav_cols[2]:
-        if st.button("›", key="resumo_week_next", help="Próxima semana", use_container_width=True):
-            week_start += timedelta(days=7)
-            st.session_state[week_key] = week_start
-            st.session_state[f"resumo_week_calendar_day_{week_start.isoformat()}"] = week_start
-    with nav_cols[3]:
-        if st.button("Hoje", key="resumo_week_current", use_container_width=True):
-            week_start = current_week_start
-            st.session_state[week_key] = week_start
-            st.session_state[f"resumo_week_calendar_day_{week_start.isoformat()}"] = today
-    with nav_cols[4]:
-        if st.button("↻ Redefinir vista", key="resumo_week_reset_view", help="Restaurar o ângulo inicial do gráfico", use_container_width=True):
-            st.session_state[reset_key] += 1
-
-    week_start = st.session_state[week_key]
-    selected_day_key = f"resumo_week_calendar_day_{week_start.isoformat()}"
-    week_days = [week_start + timedelta(days=offset) for offset in range(7)]
-    if st.session_state.get(selected_day_key) not in week_days:
-        st.session_state[selected_day_key] = today if today in week_days else week_start
 
     base_events = [event for event in (events or []) if isinstance(event, dict)]
     try:
@@ -12519,66 +12475,12 @@ def _render_resumo_week_calendar_3d(events, today):
     except Exception:
         calendar_events = all_events
 
-    week_events = []
-    for event in calendar_events:
-        raw_date = str(event.get("date") or event.get("Date") or event.get("datetime") or "")[:10]
-        try:
-            event_date = date.fromisoformat(raw_date)
-        except ValueError:
-            continue
-        if week_start <= event_date <= week_start + timedelta(days=6):
-            week_events.append(event)
-    source_names = sorted({
-        str(event.get("source") or event.get("provider") or "Fonte não informada")
-        for event in week_events
-    })
-    source_state = " / ".join(source_names) if source_names else "Investing.com / Biquote · sem registros nesta semana"
-    source_state += f" · {len(week_events)} evento(s) recebidos na semana"
-
-    country_labels = {
-        code: summary_calendar_country({"currency": code})[1]
-        for code in ("USD", "BRL", "EUR", "GBP", "JPY", "CAD", "AUD", "NZD", "CHF", "CNY")
-    }
-    for event in calendar_events:
-        currency, label = summary_calendar_country(event)
-        country_labels[currency] = label
-    country_options = sorted(country_labels, key=lambda code: country_labels[code])
-    filter_cols = st.columns([1.2, 1.0, 1.15, 1.7], gap="medium")
-    with filter_cols[0]:
-        selected_countries = st.multiselect(
-            "Países / moedas",
-            options=country_options,
-            default=["BRL", "USD"],
-            format_func=lambda code: country_labels.get(code, code),
-            key="resumo_week_calendar_countries",
-            placeholder="Todas as moedas",
-        )
-    impact_labels = {"HIGH": "Alto", "MEDIUM": "Médio", "LOW": "Baixo", "HOLIDAY": "Feriado", "UNKNOWN": "Não informado"}
-    with filter_cols[1]:
-        selected_impacts = st.multiselect(
-            "Impacto",
-            options=list(impact_labels),
-            default=["HIGH", "MEDIUM"],
-            format_func=lambda impact: impact_labels[impact],
-            key="resumo_week_calendar_impacts",
-            placeholder="Todos os impactos",
-        )
-    with filter_cols[2]:
-        selected_date = st.selectbox(
-            "Dia em foco",
-            options=week_days,
-            format_func=lambda day: f"{day:%d/%m} · Hoje" if day == today else day.strftime("%d/%m"),
-            key=selected_day_key,
-        )
-    with filter_cols[3]:
-        st.caption(source_state + ". Os níveis representam impacto publicado pelo calendário, não direção esperada do mercado.")
-
     view = build_week_calendar_view(
         calendar_events,
         week_start,
-        countries=set(selected_countries),
-        impacts=set(selected_impacts),
-        selected_date=selected_date,
+        countries={"BRL", "USD"},
+        impacts={"HIGH", "MEDIUM"},
+        selected_date=today,
     )
     weekdays = ["SEG", "TER", "QUA", "QUI", "SEX", "SÁB", "DOM"]
     fig = go.Figure()
@@ -12711,10 +12613,10 @@ def _render_resumo_week_calendar_3d(events, today):
             "aspectratio": {"x": 2.25, "y": 0.58, "z": 0.72},
             "camera": {"eye": {"x": 1.55, "y": -1.75, "z": 1.12}, "up": {"x": 0, "y": 0, "z": 1}},
             "xaxis": {"range": [0, 7], "tickvals": [i + 0.5 for i in range(7)], "ticktext": [f"{weekdays[i]} {week_days[i]:%d/%m}" for i in range(7)], "title": "", "showbackground": True, "backgroundcolor": "#10171F", "gridcolor": "#293746", "zeroline": False},
-            "yaxis": {"range": [0, 1], "tickvals": [0.5], "ticktext": ["SEMANA"], "title": "", "showbackground": True, "backgroundcolor": "#10171F", "gridcolor": "#293746", "zeroline": False},
+            "yaxis": {"range": [0, 1], "visible": False, "showbackground": True, "backgroundcolor": "#10171F", "gridcolor": "#293746", "zeroline": False},
             "zaxis": {"range": [0, 3], "tickvals": [0.1, 1.05, 1.8, 2.55], "ticktext": ["Base", "Baixo", "Médio", "Alto"], "title": "", "showbackground": True, "backgroundcolor": "#10171F", "gridcolor": "#293746", "zeroline": False},
         },
-        uirevision=f"resumo-economic-week-{week_start.isoformat()}-{st.session_state[reset_key]}",
+        uirevision=f"resumo-economic-week-{week_start.isoformat()}",
     )
     st.plotly_chart(
         fig,
@@ -12741,7 +12643,7 @@ def _render_resumo_week_calendar_3d(events, today):
             "marcadores mais altos indicam maior impacto informado pela fonte."
         )
     else:
-        st.info("Não há eventos desta semana com estes filtros na cobertura disponível. Ajuste os filtros ou navegue para outra semana.")
+        st.info("Nenhum evento BRL/USD de impacto alto ou médio consta na cobertura disponível desta semana.")
 
 
 @st.fragment(run_every=30)
@@ -13036,10 +12938,6 @@ def pagina_resumo():
             st.warning("O feed ao vivo do calendário não respondeu nesta atualização; os últimos dados disponíveis foram mantidos.")
 
     render_resumo_daily_analysis(events, today)
-    week_calendar_col, _ = st.columns([0.95, 1.15], gap="medium")
-    with week_calendar_col:
-        _render_resumo_week_calendar_3d(events, today)
-
     calendar_col, yield_curve_col = st.columns([1.15, 0.85], gap="medium")
     with calendar_col:
         _render_resumo_calendar_panel_live(events, today, global_data)
