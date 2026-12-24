@@ -12433,33 +12433,9 @@ def _render_resumo_calendar_panel_live(events, today, global_data):
     _render_resumo_calendar_panel(_refresh_resumo_calendar_events(events), today, global_data)
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def _fetch_resumo_month_calendar_events(year, month):
-    from calendar import monthrange
-    from datetime import date
-
-    from execution.fetch_calendar import fetch_investing_calendar_range
-
-    start = date(int(year), int(month), 1)
-    end = date(int(year), int(month), monthrange(start.year, start.month)[1])
-    country_ids = ["5", "4", "17", "72", "35", "25", "6", "12", "37", "26", "10", "14", "48", "32"]
-    try:
-        rows = fetch_investing_calendar_range(start.isoformat(), end.isoformat(), country_ids=country_ids) or []
-        return {"events": rows, "source": "Investing.com", "notice": None}
-    except Exception as exc:
-        investing_error = type(exc).__name__
-    try:
-        from execution.fetch_calendar import _fetch_biquote_calendar
-
-        rows = _fetch_biquote_calendar() or []
-        return {"events": rows, "source": "biquote", "notice": f"Investing indisponível ({investing_error})"}
-    except Exception as exc:
-        return {"events": [], "source": "cache", "notice": f"Fontes mensais indisponíveis ({type(exc).__name__})"}
-
-
-def _render_resumo_month_calendar_3d(events, today):
-    import calendar
-    from datetime import date
+@st.fragment(run_every=60)
+def _render_resumo_week_calendar_3d(events, today):
+    from datetime import date, timedelta
 
     import plotly.graph_objects as go
 
@@ -12467,57 +12443,59 @@ def _render_resumo_month_calendar_3d(events, today):
         merge_summary_calendar_updates,
         summary_calendar_country,
     )
-    from execution.summary_month_3d import build_month_calendar_view
+    from execution.summary_month_3d import (
+        build_glass_grid_geometry,
+        build_week_calendar_view,
+        filter_public_calendar_events,
+    )
 
-    month_key = "resumo_month_calendar_selected"
-    today_state_key = "resumo_month_calendar_today"
-    if st.session_state.get(today_state_key) != today.isoformat():
-        st.session_state[month_key] = today.replace(day=1)
-        st.session_state[f"resumo_month_calendar_day_{today.year}_{today.month:02d}"] = today
-        st.session_state[today_state_key] = today.isoformat()
-    elif not isinstance(st.session_state.get(month_key), date):
-        st.session_state[month_key] = today.replace(day=1)
-    month_start = st.session_state[month_key]
-    reset_key = "resumo_month_calendar_reset"
+    today = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+    current_week_start = today - timedelta(days=today.weekday())
+    week_key = "resumo_week_calendar_start"
+    seen_today_key = "resumo_week_calendar_seen_today"
+    if st.session_state.get(seen_today_key) != today.isoformat():
+        st.session_state[week_key] = current_week_start
+        st.session_state[seen_today_key] = today.isoformat()
+        st.session_state[f"resumo_week_calendar_day_{current_week_start.isoformat()}"] = today
+    if not isinstance(st.session_state.get(week_key), date):
+        st.session_state[week_key] = current_week_start
+    week_start = st.session_state[week_key]
+    selected_day_key = f"resumo_week_calendar_day_{week_start.isoformat()}"
+    week_days = [week_start + timedelta(days=offset) for offset in range(7)]
+    default_day = today if today in week_days else week_start
+    if st.session_state.get(selected_day_key) not in week_days:
+        st.session_state[selected_day_key] = default_day
+    reset_key = "resumo_week_calendar_reset"
     st.session_state.setdefault(reset_key, 0)
 
-    st.markdown("### Calendário econômico · mês")
-    nav_cols = st.columns([0.08, 0.32, 0.08, 0.18, 0.34], gap="small")
+    st.markdown("### Calendário econômico · semana")
+    nav_cols = st.columns([0.08, 0.40, 0.10, 0.16, 0.26], gap="small")
     with nav_cols[0]:
-        if st.button("‹", key="resumo_month_prev", help="Mês anterior", use_container_width=True):
-            year, month = month_start.year, month_start.month - 1
-            if month < 1:
-                year, month = year - 1, 12
-            st.session_state[month_key] = date(year, month, 1)
-            month_start = st.session_state[month_key]
+        if st.button("‹", key="resumo_week_prev", help="Semana anterior", use_container_width=True):
+            week_start -= timedelta(days=7)
+            st.session_state[week_key] = week_start
+            st.session_state[f"resumo_week_calendar_day_{week_start.isoformat()}"] = week_start
     with nav_cols[1]:
-        month_names = ("janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro")
-        st.markdown(f"**{month_names[month_start.month - 1].capitalize()} {month_start.year}**")
+        st.markdown(f"**{week_start:%d/%m} – {week_start + timedelta(days=6):%d/%m/%Y}**")
     with nav_cols[2]:
-        if st.button("›", key="resumo_month_next", help="Próximo mês", use_container_width=True):
-            year, month = month_start.year, month_start.month + 1
-            if month > 12:
-                year, month = year + 1, 1
-            st.session_state[month_key] = date(year, month, 1)
-            month_start = st.session_state[month_key]
+        if st.button("›", key="resumo_week_next", help="Próxima semana", use_container_width=True):
+            week_start += timedelta(days=7)
+            st.session_state[week_key] = week_start
+            st.session_state[f"resumo_week_calendar_day_{week_start.isoformat()}"] = week_start
     with nav_cols[3]:
-        if st.button("Mês atual", key="resumo_month_current", use_container_width=True):
-            st.session_state[month_key] = today.replace(day=1)
-            month_start = st.session_state[month_key]
+        if st.button("Hoje", key="resumo_week_current", use_container_width=True):
+            week_start = current_week_start
+            st.session_state[week_key] = week_start
+            st.session_state[f"resumo_week_calendar_day_{week_start.isoformat()}"] = today
     with nav_cols[4]:
-        if st.button("↻ Redefinir vista", key="resumo_month_reset_view", help="Restaurar o ângulo inicial do gráfico", use_container_width=True):
+        if st.button("↻ Redefinir vista", key="resumo_week_reset_view", help="Restaurar o ângulo inicial do gráfico", use_container_width=True):
             st.session_state[reset_key] += 1
 
-    with st.spinner("Carregando os eventos do mês..."):
-        month_result = _fetch_resumo_month_calendar_events(month_start.year, month_start.month)
-    month_source_events = month_result.get("events") or []
-    source_name = month_result.get("source") or "Calendário"
-    if month_result.get("notice"):
-        source_state = f"{source_name} · {month_result['notice']}"
-    elif month_source_events:
-        source_state = f"{source_name} · {len(month_source_events)} registros no intervalo"
-    else:
-        source_state = f"{source_name} sem eventos no intervalo · complementando com cache"
+    week_start = st.session_state[week_key]
+    selected_day_key = f"resumo_week_calendar_day_{week_start.isoformat()}"
+    week_days = [week_start + timedelta(days=offset) for offset in range(7)]
+    if st.session_state.get(selected_day_key) not in week_days:
+        st.session_state[selected_day_key] = today if today in week_days else week_start
 
     base_events = [event for event in (events or []) if isinstance(event, dict)]
     try:
@@ -12526,26 +12504,36 @@ def _render_resumo_month_calendar_3d(events, today):
             base_events.extend(event for event in (stored_history.get("events") or []) if isinstance(event, dict))
     except Exception:
         pass
+    live_events = []
+    try:
+        live_events = fetch_investing_calendar_live() or []
+    except Exception:
+        live_events = []
+
+    all_events = filter_public_calendar_events(
+        base_events + [event for event in live_events if isinstance(event, dict)]
+    )
     try:
         refreshed_at = datetime.now(ZoneInfo("America/Sao_Paulo")).isoformat(timespec="seconds")
-        calendar_events = merge_summary_calendar_updates(base_events, month_source_events, refreshed_at=refreshed_at)
+        calendar_events = merge_summary_calendar_updates([], all_events, refreshed_at=refreshed_at)
     except Exception:
-        calendar_events = base_events + month_source_events
+        calendar_events = all_events
 
-    month_dates = []
+    week_events = []
     for event in calendar_events:
         raw_date = str(event.get("date") or event.get("Date") or event.get("datetime") or "")[:10]
         try:
             event_date = date.fromisoformat(raw_date)
         except ValueError:
             continue
-        if event_date.year == month_start.year and event_date.month == month_start.month:
-            month_dates.append(event_date)
-    if month_dates:
-        coverage_start, coverage_end = min(month_dates), max(month_dates)
-        source_state += f" · cobertura disponível {coverage_start:%d/%m}–{coverage_end:%d/%m} ({len(month_dates)} eventos)"
-    else:
-        source_state += " · sem eventos disponíveis no cache deste mês"
+        if week_start <= event_date <= week_start + timedelta(days=6):
+            week_events.append(event)
+    source_names = sorted({
+        str(event.get("source") or event.get("provider") or "Fonte não informada")
+        for event in week_events
+    })
+    source_state = " / ".join(source_names) if source_names else "Investing.com / Biquote · sem registros nesta semana"
+    source_state += f" · {len(week_events)} evento(s) recebidos na semana"
 
     country_labels = {
         code: summary_calendar_country({"currency": code})[1]
@@ -12555,12 +12543,6 @@ def _render_resumo_month_calendar_3d(events, today):
         currency, label = summary_calendar_country(event)
         country_labels[currency] = label
     country_options = sorted(country_labels, key=lambda code: country_labels[code])
-    month_days = [date(month_start.year, month_start.month, day) for day in range(1, calendar.monthrange(month_start.year, month_start.month)[1] + 1)]
-    selected_day_key = f"resumo_month_calendar_day_{month_start.year}_{month_start.month:02d}"
-    default_selected_day = today if today in month_days else month_days[0]
-    if st.session_state.get(selected_day_key) not in month_days:
-        st.session_state[selected_day_key] = default_selected_day
-
     filter_cols = st.columns([1.2, 1.0, 1.15, 1.7], gap="medium")
     with filter_cols[0]:
         selected_countries = st.multiselect(
@@ -12568,7 +12550,7 @@ def _render_resumo_month_calendar_3d(events, today):
             options=country_options,
             default=["BRL", "USD"],
             format_func=lambda code: country_labels.get(code, code),
-            key="resumo_month_calendar_countries",
+            key="resumo_week_calendar_countries",
             placeholder="Todas as moedas",
         )
     impact_labels = {"HIGH": "Alto", "MEDIUM": "Médio", "LOW": "Baixo", "HOLIDAY": "Feriado", "UNKNOWN": "Não informado"}
@@ -12578,23 +12560,22 @@ def _render_resumo_month_calendar_3d(events, today):
             options=list(impact_labels),
             default=["HIGH", "MEDIUM"],
             format_func=lambda impact: impact_labels[impact],
-            key="resumo_month_calendar_impacts",
+            key="resumo_week_calendar_impacts",
             placeholder="Todos os impactos",
         )
     with filter_cols[2]:
         selected_date = st.selectbox(
             "Dia em foco",
-            options=month_days,
+            options=week_days,
             format_func=lambda day: f"{day:%d/%m} · Hoje" if day == today else day.strftime("%d/%m"),
             key=selected_day_key,
         )
     with filter_cols[3]:
         st.caption(source_state + ". Os níveis representam impacto publicado pelo calendário, não direção esperada do mercado.")
 
-    view = build_month_calendar_view(
+    view = build_week_calendar_view(
         calendar_events,
-        month_start.year,
-        month_start.month,
+        week_start,
         countries=set(selected_countries),
         impacts=set(selected_impacts),
         selected_date=selected_date,
@@ -12604,16 +12585,34 @@ def _render_resumo_month_calendar_3d(events, today):
     grid_color = "rgba(95, 123, 143, 0.42)"
     for x in range(8):
         fig.add_trace(go.Scatter3d(
-            x=[x, x], y=[0, 6], z=[0.04, 0.04], mode="lines",
+            x=[x, x], y=[0, 1], z=[0.04, 0.04], mode="lines",
             line={"color": grid_color, "width": 2}, hoverinfo="skip", showlegend=False,
         ))
-    for y in range(7):
+    for y in range(2):
         fig.add_trace(go.Scatter3d(
             x=[0, 7], y=[y, y], z=[0.04, 0.04], mode="lines",
             line={"color": grid_color, "width": 2}, hoverinfo="skip", showlegend=False,
         ))
 
     tiles = view["tiles"]
+    glass = build_glass_grid_geometry(tiles)
+    fig.add_trace(go.Mesh3d(
+        x=glass["x"], y=glass["y"], z=glass["z"],
+        i=glass["i"], j=glass["j"], k=glass["k"],
+        facecolor=glass["facecolor"],
+        opacity=0.96,
+        flatshading=True,
+        lighting={"ambient": 0.32, "diffuse": 0.5, "specular": 0.95, "roughness": 0.12, "fresnel": 0.6},
+        lightposition={"x": 80, "y": -100, "z": 180},
+        hoverinfo="skip",
+        name="Células glass",
+        showlegend=False,
+    ))
+    fig.add_trace(go.Scatter3d(
+        x=glass["edge_x"], y=glass["edge_y"], z=glass["edge_z"], mode="lines",
+        line={"color": "rgba(151, 197, 214, 0.34)", "width": 1.5},
+        hoverinfo="skip", showlegend=False,
+    ))
     selected_tile = next((tile for tile in tiles if tile["selected"]), None)
     regular_tiles = [tile for tile in tiles if not tile["selected"]]
     fig.add_trace(go.Scatter3d(
@@ -12688,14 +12687,12 @@ def _render_resumo_month_calendar_3d(events, today):
         ))
 
     if selected_tile:
-        outline_x = [selected_tile["x"] - 0.43, selected_tile["x"] + 0.43, selected_tile["x"] + 0.43, selected_tile["x"] - 0.43, selected_tile["x"] - 0.43]
-        outline_y = [selected_tile["y"] - 0.42, selected_tile["y"] - 0.42, selected_tile["y"] + 0.42, selected_tile["y"] + 0.42, selected_tile["y"] - 0.42]
         fig.add_trace(go.Scatter3d(
-            x=outline_x,
-            y=outline_y,
-            z=[0.08] * len(outline_x),
+            x=glass["selected_x"],
+            y=glass["selected_y"],
+            z=glass["selected_z"],
             mode="lines",
-            line={"color": "#42E8D5", "width": 7},
+            line={"color": "#42E8D5", "width": 5},
             hoverinfo="skip",
             name="Dia selecionado",
             showlegend=False,
@@ -12711,19 +12708,19 @@ def _render_resumo_month_calendar_3d(events, today):
         scene={
             "bgcolor": "rgba(12,18,25,0.94)",
             "aspectmode": "manual",
-            "aspectratio": {"x": 1.55, "y": 1.2, "z": 0.62},
-            "camera": {"eye": {"x": 1.65, "y": -1.65, "z": 1.15}, "up": {"x": 0, "y": 0, "z": 1}},
-            "xaxis": {"range": [0, 7], "tickvals": [i + 0.5 for i in range(7)], "ticktext": weekdays, "title": "", "showbackground": True, "backgroundcolor": "#10171F", "gridcolor": "#293746", "zeroline": False},
-            "yaxis": {"range": [0, 6], "tickvals": [i + 0.5 for i in range(6)], "ticktext": [f"Sem {6 - i}" for i in range(6)], "title": "", "showbackground": True, "backgroundcolor": "#10171F", "gridcolor": "#293746", "zeroline": False},
+            "aspectratio": {"x": 2.25, "y": 0.58, "z": 0.72},
+            "camera": {"eye": {"x": 1.55, "y": -1.75, "z": 1.12}, "up": {"x": 0, "y": 0, "z": 1}},
+            "xaxis": {"range": [0, 7], "tickvals": [i + 0.5 for i in range(7)], "ticktext": [f"{weekdays[i]} {week_days[i]:%d/%m}" for i in range(7)], "title": "", "showbackground": True, "backgroundcolor": "#10171F", "gridcolor": "#293746", "zeroline": False},
+            "yaxis": {"range": [0, 1], "tickvals": [0.5], "ticktext": ["SEMANA"], "title": "", "showbackground": True, "backgroundcolor": "#10171F", "gridcolor": "#293746", "zeroline": False},
             "zaxis": {"range": [0, 3], "tickvals": [0.1, 1.05, 1.8, 2.55], "ticktext": ["Base", "Baixo", "Médio", "Alto"], "title": "", "showbackground": True, "backgroundcolor": "#10171F", "gridcolor": "#293746", "zeroline": False},
         },
-        uirevision=f"resumo-economic-month-{month_start.year}-{month_start.month}-{st.session_state[reset_key]}",
+        uirevision=f"resumo-economic-week-{week_start.isoformat()}-{st.session_state[reset_key]}",
     )
     st.plotly_chart(
         fig,
         use_container_width=True,
         config={"displaylogo": False, "displayModeBar": True, "scrollZoom": True, "responsive": True},
-        key=f"resumo_month_economic_3d_{month_start.year}_{month_start.month}",
+        key=f"resumo_week_economic_3d_{week_start.isoformat()}",
     )
     st.markdown(f"#### Eventos de {selected_date:%d/%m/%Y}" + (" · hoje" if selected_date == today else ""))
     selected_events = [point for point in view["points"] if point["date"] == selected_date.isoformat()]
@@ -12744,7 +12741,7 @@ def _render_resumo_month_calendar_3d(events, today):
             "marcadores mais altos indicam maior impacto informado pela fonte."
         )
     else:
-        st.info("Não há eventos do mês com estes filtros na cobertura disponível. Ajuste os filtros ou navegue para outro mês.")
+        st.info("Não há eventos desta semana com estes filtros na cobertura disponível. Ajuste os filtros ou navegue para outra semana.")
 
 
 @st.fragment(run_every=30)
@@ -13047,7 +13044,7 @@ def pagina_resumo():
         render_yield_curve_regime_panel()
         render_koyfin_terminal_trading_embed()
 
-    _render_resumo_month_calendar_3d(events, today)
+    _render_resumo_week_calendar_3d(events, today)
 
     _render_resumo_executive_summary(
         global_data,
