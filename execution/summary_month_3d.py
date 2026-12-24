@@ -38,19 +38,34 @@ def build_month_calendar_view(
     *,
     countries: set[str] | None = None,
     impacts: set[str] | None = None,
+    selected_date: date | None = None,
 ) -> dict[str, Any]:
-    """Return six-week date tiles and filtered, positioned event markers."""
+    """Return month tiles, impact terrain, and filtered event markers."""
     weeks = calendar.Calendar(firstweekday=calendar.MONDAY).monthdayscalendar(year, month)
     weeks = (weeks + [[0] * 7] * 6)[:6]
     day_positions: dict[int, tuple[int, float]] = {}
     tiles = []
+    surface_z = [[0.08 for _ in range(7)] for _ in range(6)]
+    surface_intensity = [[0.0 for _ in range(7)] for _ in range(6)]
+    surface_dates = [["" for _ in range(7)] for _ in range(6)]
+    surface_event_counts = [[0 for _ in range(7)] for _ in range(6)]
     for week_index, week in enumerate(weeks):
         y = 5 - week_index + 0.5
         for weekday, day in enumerate(week):
             if not day:
                 continue
             day_positions[day] = (weekday, y)
-            tiles.append({"day": day, "x": weekday + 0.5, "y": y})
+            surface_dates[week_index][weekday] = date(year, month, day).isoformat()
+            tiles.append({
+                "day": day,
+                "date": date(year, month, day).isoformat(),
+                "x": weekday + 0.5,
+                "y": y,
+                "height": 0.08,
+                "intensity": 0.0,
+                "event_count": 0,
+                "selected": selected_date == date(year, month, day),
+            })
 
     filtered = filter_summary_calendar_events(events, countries, impacts)
     grouped: dict[date, list[dict[str, Any]]] = defaultdict(list)
@@ -63,6 +78,8 @@ def build_month_calendar_view(
 
     points = []
     impact_counts: dict[str, int] = defaultdict(int)
+    tile_by_day = {tile["day"]: tile for tile in tiles}
+    intensity_weights = {"HIGH": 1.0, "MEDIUM": 0.65, "LOW": 0.3, "HOLIDAY": 0.15, "UNKNOWN": 0.2}
     for event_day, day_events in grouped.items():
         day_events.sort(key=lambda event: (
             {"HIGH": 0, "MEDIUM": 1, "LOW": 2}.get(summary_calendar_impact(event), 3),
@@ -70,6 +87,14 @@ def build_month_calendar_view(
             str(event.get("event") or event.get("Evento") or event.get("name") or ""),
         ))
         weekday, y = day_positions[event_day.day]
+        intensity = min(3.0, sum(intensity_weights[summary_calendar_impact(event)] for event in day_events))
+        height = 0.08 + intensity * 0.55
+        tile = tile_by_day[event_day.day]
+        tile.update({"height": height, "intensity": intensity, "event_count": len(day_events)})
+        week_index = 5 - int(y - 0.5)
+        surface_z[week_index][weekday] = height
+        surface_intensity[week_index][weekday] = intensity
+        surface_event_counts[week_index][weekday] = len(day_events)
         offset_step = min(0.11, 0.48 / max(1, len(day_events) - 1))
         for index, event in enumerate(day_events):
             impact = summary_calendar_impact(event)
@@ -98,6 +123,11 @@ def build_month_calendar_view(
         "month": month,
         "tiles": tiles,
         "points": points,
+        "surface_z": surface_z,
+        "surface_intensity": surface_intensity,
+        "surface_dates": surface_dates,
+        "surface_event_counts": surface_event_counts,
+        "selected_date": selected_date.isoformat() if selected_date else None,
         "event_count": len(points),
         "event_days": len(grouped),
         "impact_counts": dict(impact_counts),

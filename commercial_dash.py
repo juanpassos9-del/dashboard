@@ -12470,7 +12470,12 @@ def _render_resumo_month_calendar_3d(events, today):
     from execution.summary_month_3d import build_month_calendar_view
 
     month_key = "resumo_month_calendar_selected"
-    if not isinstance(st.session_state.get(month_key), date):
+    today_state_key = "resumo_month_calendar_today"
+    if st.session_state.get(today_state_key) != today.isoformat():
+        st.session_state[month_key] = today.replace(day=1)
+        st.session_state[f"resumo_month_calendar_day_{today.year}_{today.month:02d}"] = today
+        st.session_state[today_state_key] = today.isoformat()
+    elif not isinstance(st.session_state.get(month_key), date):
         st.session_state[month_key] = today.replace(day=1)
     month_start = st.session_state[month_key]
     reset_key = "resumo_month_calendar_reset"
@@ -12550,7 +12555,13 @@ def _render_resumo_month_calendar_3d(events, today):
         currency, label = summary_calendar_country(event)
         country_labels[currency] = label
     country_options = sorted(country_labels, key=lambda code: country_labels[code])
-    filter_cols = st.columns([1.2, 1.0, 1.8], gap="medium")
+    month_days = [date(month_start.year, month_start.month, day) for day in range(1, calendar.monthrange(month_start.year, month_start.month)[1] + 1)]
+    selected_day_key = f"resumo_month_calendar_day_{month_start.year}_{month_start.month:02d}"
+    default_selected_day = today if today in month_days else month_days[0]
+    if st.session_state.get(selected_day_key) not in month_days:
+        st.session_state[selected_day_key] = default_selected_day
+
+    filter_cols = st.columns([1.2, 1.0, 1.15, 1.7], gap="medium")
     with filter_cols[0]:
         selected_countries = st.multiselect(
             "Países / moedas",
@@ -12571,6 +12582,13 @@ def _render_resumo_month_calendar_3d(events, today):
             placeholder="Todos os impactos",
         )
     with filter_cols[2]:
+        selected_date = st.selectbox(
+            "Dia em foco",
+            options=month_days,
+            format_func=lambda day: f"{day:%d/%m} · Hoje" if day == today else day.strftime("%d/%m"),
+            key=selected_day_key,
+        )
+    with filter_cols[3]:
         st.caption(source_state + ". Os níveis representam impacto publicado pelo calendário, não direção esperada do mercado.")
 
     view = build_month_calendar_view(
@@ -12579,26 +12597,60 @@ def _render_resumo_month_calendar_3d(events, today):
         month_start.month,
         countries=set(selected_countries),
         impacts=set(selected_impacts),
+        selected_date=selected_date,
     )
     weekdays = ["SEG", "TER", "QUA", "QUI", "SEX", "SÁB", "DOM"]
     fig = go.Figure()
-    grid_color = "rgba(95, 123, 143, 0.42)"
-    for x in range(8):
-        fig.add_trace(go.Scatter3d(
-            x=[x, x], y=[0, 6], z=[0.04, 0.04], mode="lines",
-            line={"color": grid_color, "width": 2}, hoverinfo="skip", showlegend=False,
-        ))
-    for y in range(7):
-        fig.add_trace(go.Scatter3d(
-            x=[0, 7], y=[y, y], z=[0.04, 0.04], mode="lines",
-            line={"color": grid_color, "width": 2}, hoverinfo="skip", showlegend=False,
-        ))
-
     tiles = view["tiles"]
+    surface_rows = list(reversed(range(6)))
+    surface_customdata = [
+        [
+            [
+                view["surface_dates"][row][column],
+                view["surface_event_counts"][row][column],
+                view["surface_intensity"][row][column],
+            ]
+            for column in range(7)
+        ]
+        for row in surface_rows
+    ]
+    fig.add_trace(go.Surface(
+        x=[i + 0.5 for i in range(7)],
+        y=[i + 0.5 for i in range(6)],
+        z=[view["surface_z"][row] for row in surface_rows],
+        surfacecolor=[view["surface_intensity"][row] for row in surface_rows],
+        customdata=surface_customdata,
+        colorscale=[
+            [0.0, "#17232D"],
+            [0.18, "#176B63"],
+            [0.48, "#3C9C77"],
+            [0.72, "#D8B64F"],
+            [1.0, "#E85C4A"],
+        ],
+        cmin=0,
+        cmax=3,
+        colorbar={
+            "title": {"text": "Concentração"},
+            "tickvals": [0, 1, 2, 3],
+            "ticktext": ["0", "1", "2", "3+"],
+            "thickness": 12,
+        },
+        contours={"z": {"show": True, "usecolormap": False, "color": "rgba(211,224,234,0.26)", "width": 1}},
+        opacity=0.94,
+        hovertemplate=(
+            "<b>%{customdata[0]}</b><br>"
+            "Eventos: %{customdata[1]}<br>"
+            "Concentração por impacto publicado: %{customdata[2]:.2f}<extra></extra>"
+        ),
+        name="Concentração de eventos",
+        showscale=True,
+        showlegend=False,
+    ))
+
     fig.add_trace(go.Scatter3d(
         x=[tile["x"] for tile in tiles],
         y=[tile["y"] for tile in tiles],
-        z=[0.1] * len(tiles),
+        z=[tile["height"] + 0.1 for tile in tiles],
         text=[str(tile["day"]) for tile in tiles],
         mode="text",
         textfont={"size": 11, "color": "#E6EDF4"},
@@ -12613,25 +12665,13 @@ def _render_resumo_month_calendar_3d(events, today):
         "HOLIDAY": ("FERIADO", "#92A1B2", 7),
         "UNKNOWN": ("N/D", "#7D8996", 6),
     }
-    events_per_day = {}
-    for point in view["points"]:
-        events_per_day[point["day"]] = events_per_day.get(point["day"], 0) + 1
     for impact, (impact_label, color, marker_size) in impact_style.items():
         points = [point for point in view["points"] if point["impact"] == impact]
         if not points:
             continue
-        stem_x, stem_y, stem_z = [], [], []
-        for point in points:
-            stem_x.extend([point["x"], point["x"], None])
-            stem_y.extend([point["y"], point["y"], None])
-            stem_z.extend([0.1, point["z"], None])
-        fig.add_trace(go.Scatter3d(
-            x=stem_x, y=stem_y, z=stem_z, mode="lines",
-            line={"color": color, "width": 4}, hoverinfo="skip", showlegend=False,
-        ))
         labels = [
             f"{point['currency']} · {point['label'][:14]}"
-            if impact == "HIGH" and events_per_day.get(point["day"], 0) <= 3 else ""
+            if impact == "HIGH" and sum(item["day"] == point["day"] for item in view["points"]) <= 3 else ""
             for point in points
         ]
         customdata = [[
@@ -12641,7 +12681,7 @@ def _render_resumo_month_calendar_3d(events, today):
         fig.add_trace(go.Scatter3d(
             x=[point["x"] for point in points],
             y=[point["y"] for point in points],
-            z=[point["z"] for point in points],
+            z=[max(point["z"], next((tile["height"] for tile in tiles if tile["day"] == point["day"]), 0.08)) + 0.06 for point in points],
             mode="markers+text" if any(labels) else "markers",
             text=labels if any(labels) else None,
             textposition="top center",
@@ -12658,6 +12698,27 @@ def _render_resumo_month_calendar_3d(events, today):
             showlegend=True,
         ))
 
+    selected_tile = next((tile for tile in tiles if tile["day"] == selected_date.day), None)
+    if selected_tile:
+        selected_points = [point for point in view["points"] if point["date"] == selected_date.isoformat()]
+        outline_z = max(
+            [selected_tile["height"] + 0.18]
+            + [point["z"] + 0.13 for point in selected_points]
+        )
+        outline_x = [selected_tile["x"] - 0.43, selected_tile["x"] + 0.43, selected_tile["x"] + 0.43, selected_tile["x"] - 0.43, selected_tile["x"] - 0.43]
+        outline_y = [selected_tile["y"] - 0.42, selected_tile["y"] - 0.42, selected_tile["y"] + 0.42, selected_tile["y"] + 0.42, selected_tile["y"] - 0.42]
+        fig.add_trace(go.Scatter3d(
+            x=outline_x,
+            y=outline_y,
+            z=[outline_z] * len(outline_x),
+            mode="lines+markers",
+            line={"color": "#42E8D5", "width": 7},
+            marker={"size": 3, "color": "#42E8D5"},
+            hoverinfo="skip",
+            name="Dia selecionado",
+            showlegend=False,
+        ))
+
     fig.update_layout(
         height=660,
         margin={"l": 0, "r": 0, "t": 12, "b": 0},
@@ -12668,11 +12729,11 @@ def _render_resumo_month_calendar_3d(events, today):
         scene={
             "bgcolor": "rgba(12,18,25,0.94)",
             "aspectmode": "manual",
-            "aspectratio": {"x": 1.55, "y": 1.2, "z": 0.62},
-            "camera": {"eye": {"x": 1.65, "y": -1.65, "z": 1.15}, "up": {"x": 0, "y": 0, "z": 1}},
+            "aspectratio": {"x": 1.55, "y": 1.2, "z": 0.78},
+            "camera": {"eye": {"x": 1.75, "y": -1.6, "z": 1.4}, "up": {"x": 0, "y": 0, "z": 1}},
             "xaxis": {"range": [0, 7], "tickvals": [i + 0.5 for i in range(7)], "ticktext": weekdays, "title": "", "showbackground": True, "backgroundcolor": "#10171F", "gridcolor": "#293746", "zeroline": False},
             "yaxis": {"range": [0, 6], "tickvals": [i + 0.5 for i in range(6)], "ticktext": [f"Sem {6 - i}" for i in range(6)], "title": "", "showbackground": True, "backgroundcolor": "#10171F", "gridcolor": "#293746", "zeroline": False},
-            "zaxis": {"range": [0, 3], "tickvals": [0.1, 1.05, 1.8, 2.55], "ticktext": ["Base", "Baixo", "Médio", "Alto"], "title": "", "showbackground": True, "backgroundcolor": "#10171F", "gridcolor": "#293746", "zeroline": False},
+            "zaxis": {"range": [0, 3.15], "tickvals": [0.08, 0.63, 1.18, 1.73, 2.55], "ticktext": ["Base", "Baixo", "Médio", "Alto", "Evento alto"], "title": "", "showbackground": True, "backgroundcolor": "#10171F", "gridcolor": "#293746", "zeroline": False},
         },
         uirevision=f"resumo-economic-month-{month_start.year}-{month_start.month}-{st.session_state[reset_key]}",
     )
@@ -12682,11 +12743,23 @@ def _render_resumo_month_calendar_3d(events, today):
         config={"displaylogo": False, "displayModeBar": True, "scrollZoom": True, "responsive": True},
         key=f"resumo_month_economic_3d_{month_start.year}_{month_start.month}",
     )
+    st.markdown(f"#### Eventos de {selected_date:%d/%m/%Y}" + (" · hoje" if selected_date == today else ""))
+    selected_events = [point for point in view["points"] if point["date"] == selected_date.isoformat()]
+    if selected_events:
+        for point in selected_events:
+            impact_label = impact_style.get(point["impact"], ("N/D", "#7D8996", 6))[0]
+            st.markdown(
+                f"**{point['time']} · {point['country_label']} · {impact_label}**  \n"
+                f"{point['label']}  \n"
+                f"Realizado: {point['actual']} · Consenso: {point['forecast']} · Anterior: {point['previous']}"
+            )
+    else:
+        st.caption("Nenhum evento visível para esta data e estes filtros na cobertura disponível.")
     if view["event_count"]:
         st.caption(
             f"{view['event_count']} evento(s) visível(is) em {view['event_days']} dia(s) · "
             f"alto {view['impact_counts'].get('HIGH', 0)} · médio {view['impact_counts'].get('MEDIUM', 0)} · "
-            "marcadores mais altos indicam maior impacto informado pela fonte."
+            "relevo e cor representam concentração de eventos pelo impacto publicado; não indicam direção do mercado."
         )
     else:
         st.info("Não há eventos do mês com estes filtros na cobertura disponível. Ajuste os filtros ou navegue para outro mês.")
