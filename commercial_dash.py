@@ -11373,7 +11373,7 @@ def _render_resumo_stock_heatmaps():
 
     components.html(widget_markup("SPX500"), height=heatmap_height + 8, scrolling=False)
     components.html(
-        widget_markup("Brazil"),
+        widget_markup("AllBR"),
         height=heatmap_height + 8,
         scrolling=False,
     )
