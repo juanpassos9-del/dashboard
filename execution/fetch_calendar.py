@@ -254,9 +254,13 @@ def _fetch_biquote_calendar():
     return _parse_biquote_calendar(response.json())
 
 
-def fetch_investing_calendar_range(date_from, date_to):
+def fetch_investing_calendar_range(date_from, date_to, country_ids=None):
     """Fetches past economic-calendar rows for one bounded date interval."""
-    return _fetch_investing_calendar(date_from=date_from, date_to=date_to, country_ids=["32"])
+    return _fetch_investing_calendar(
+        date_from=date_from,
+        date_to=date_to,
+        country_ids=country_ids or ["32"],
+    )
 
 
 def _fetch_faireconomy_calendar():

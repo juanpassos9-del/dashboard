@@ -1,6 +1,7 @@
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
+from execution import fetch_calendar
 from execution.fetch_calendar import _parse_biquote_calendar
 from execution.summary_calendar import (
     apply_summary_calendar_scenario_history,
@@ -33,6 +34,25 @@ def test_summary_calendar_splits_today_and_upcoming_events_by_impact():
     assert [event["event"] for event in upcoming] == ["PMI"]
     assert week_start == date(2026, 12, 1)
     assert week_end == date(2026, 12, 6)
+
+
+def test_calendar_range_accepts_multiple_country_ids(monkeypatch):
+    captured = {}
+
+    def fake_fetch(**kwargs):
+        captured.update(kwargs)
+        return [{"date": kwargs["date_from"]}]
+
+    monkeypatch.setattr(fetch_calendar, "_fetch_investing_calendar", fake_fetch)
+
+    rows = fetch_calendar.fetch_investing_calendar_range(
+        "2026-12-01",
+        "2026-12-31",
+        country_ids=["5", "32"],
+    )
+
+    assert rows == [{"date": "2026-12-01"}]
+    assert captured["country_ids"] == ["5", "32"]
 
 
 def test_sunday_preview_shows_the_next_calendar_week():

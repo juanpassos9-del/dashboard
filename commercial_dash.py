@@ -12433,6 +12433,265 @@ def _render_resumo_calendar_panel_live(events, today, global_data):
     _render_resumo_calendar_panel(_refresh_resumo_calendar_events(events), today, global_data)
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def _fetch_resumo_month_calendar_events(year, month):
+    from calendar import monthrange
+    from datetime import date
+
+    from execution.fetch_calendar import fetch_investing_calendar_range
+
+    start = date(int(year), int(month), 1)
+    end = date(int(year), int(month), monthrange(start.year, start.month)[1])
+    country_ids = ["5", "4", "17", "72", "35", "25", "6", "12", "37", "26", "10", "14", "48", "32"]
+    try:
+        rows = fetch_investing_calendar_range(start.isoformat(), end.isoformat(), country_ids=country_ids) or []
+        return {"events": rows, "source": "Investing.com", "notice": None}
+    except Exception as exc:
+        investing_error = type(exc).__name__
+    try:
+        from execution.fetch_calendar import _fetch_biquote_calendar
+
+        rows = _fetch_biquote_calendar() or []
+        return {"events": rows, "source": "biquote", "notice": f"Investing indisponível ({investing_error})"}
+    except Exception as exc:
+        return {"events": [], "source": "cache", "notice": f"Fontes mensais indisponíveis ({type(exc).__name__})"}
+
+
+def _render_resumo_month_calendar_3d(events, today):
+    import calendar
+    from datetime import date
+
+    import plotly.graph_objects as go
+
+    from execution.summary_calendar import (
+        merge_summary_calendar_updates,
+        summary_calendar_country,
+    )
+    from execution.summary_month_3d import build_month_calendar_view
+
+    month_key = "resumo_month_calendar_selected"
+    if not isinstance(st.session_state.get(month_key), date):
+        st.session_state[month_key] = today.replace(day=1)
+    month_start = st.session_state[month_key]
+    reset_key = "resumo_month_calendar_reset"
+    st.session_state.setdefault(reset_key, 0)
+
+    st.markdown("### Calendário econômico · mês")
+    nav_cols = st.columns([0.08, 0.32, 0.08, 0.18, 0.34], gap="small")
+    with nav_cols[0]:
+        if st.button("‹", key="resumo_month_prev", help="Mês anterior", use_container_width=True):
+            year, month = month_start.year, month_start.month - 1
+            if month < 1:
+                year, month = year - 1, 12
+            st.session_state[month_key] = date(year, month, 1)
+            month_start = st.session_state[month_key]
+    with nav_cols[1]:
+        month_names = ("janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro")
+        st.markdown(f"**{month_names[month_start.month - 1].capitalize()} {month_start.year}**")
+    with nav_cols[2]:
+        if st.button("›", key="resumo_month_next", help="Próximo mês", use_container_width=True):
+            year, month = month_start.year, month_start.month + 1
+            if month > 12:
+                year, month = year + 1, 1
+            st.session_state[month_key] = date(year, month, 1)
+            month_start = st.session_state[month_key]
+    with nav_cols[3]:
+        if st.button("Mês atual", key="resumo_month_current", use_container_width=True):
+            st.session_state[month_key] = today.replace(day=1)
+            month_start = st.session_state[month_key]
+    with nav_cols[4]:
+        if st.button("↻ Redefinir vista", key="resumo_month_reset_view", help="Restaurar o ângulo inicial do gráfico", use_container_width=True):
+            st.session_state[reset_key] += 1
+
+    with st.spinner("Carregando os eventos do mês..."):
+        month_result = _fetch_resumo_month_calendar_events(month_start.year, month_start.month)
+    month_source_events = month_result.get("events") or []
+    source_name = month_result.get("source") or "Calendário"
+    if month_result.get("notice"):
+        source_state = f"{source_name} · {month_result['notice']}"
+    elif month_source_events:
+        source_state = f"{source_name} · {len(month_source_events)} registros no intervalo"
+    else:
+        source_state = f"{source_name} sem eventos no intervalo · complementando com cache"
+
+    base_events = [event for event in (events or []) if isinstance(event, dict)]
+    try:
+        stored_history = fetch_app_state_cached("calendario_economico_historico") or {}
+        if isinstance(stored_history, dict):
+            base_events.extend(event for event in (stored_history.get("events") or []) if isinstance(event, dict))
+    except Exception:
+        pass
+    try:
+        refreshed_at = datetime.now(ZoneInfo("America/Sao_Paulo")).isoformat(timespec="seconds")
+        calendar_events = merge_summary_calendar_updates(base_events, month_source_events, refreshed_at=refreshed_at)
+    except Exception:
+        calendar_events = base_events + month_source_events
+
+    month_dates = []
+    for event in calendar_events:
+        raw_date = str(event.get("date") or event.get("Date") or event.get("datetime") or "")[:10]
+        try:
+            event_date = date.fromisoformat(raw_date)
+        except ValueError:
+            continue
+        if event_date.year == month_start.year and event_date.month == month_start.month:
+            month_dates.append(event_date)
+    if month_dates:
+        coverage_start, coverage_end = min(month_dates), max(month_dates)
+        source_state += f" · cobertura disponível {coverage_start:%d/%m}–{coverage_end:%d/%m} ({len(month_dates)} eventos)"
+    else:
+        source_state += " · sem eventos disponíveis no cache deste mês"
+
+    country_labels = {
+        code: summary_calendar_country({"currency": code})[1]
+        for code in ("USD", "BRL", "EUR", "GBP", "JPY", "CAD", "AUD", "NZD", "CHF", "CNY")
+    }
+    for event in calendar_events:
+        currency, label = summary_calendar_country(event)
+        country_labels[currency] = label
+    country_options = sorted(country_labels, key=lambda code: country_labels[code])
+    filter_cols = st.columns([1.2, 1.0, 1.8], gap="medium")
+    with filter_cols[0]:
+        selected_countries = st.multiselect(
+            "Países / moedas",
+            options=country_options,
+            default=["BRL", "USD"],
+            format_func=lambda code: country_labels.get(code, code),
+            key="resumo_month_calendar_countries",
+            placeholder="Todas as moedas",
+        )
+    impact_labels = {"HIGH": "Alto", "MEDIUM": "Médio", "LOW": "Baixo", "HOLIDAY": "Feriado", "UNKNOWN": "Não informado"}
+    with filter_cols[1]:
+        selected_impacts = st.multiselect(
+            "Impacto",
+            options=list(impact_labels),
+            default=["HIGH", "MEDIUM"],
+            format_func=lambda impact: impact_labels[impact],
+            key="resumo_month_calendar_impacts",
+            placeholder="Todos os impactos",
+        )
+    with filter_cols[2]:
+        st.caption(source_state + ". Os níveis representam impacto publicado pelo calendário, não direção esperada do mercado.")
+
+    view = build_month_calendar_view(
+        calendar_events,
+        month_start.year,
+        month_start.month,
+        countries=set(selected_countries),
+        impacts=set(selected_impacts),
+    )
+    weekdays = ["SEG", "TER", "QUA", "QUI", "SEX", "SÁB", "DOM"]
+    fig = go.Figure()
+    grid_color = "rgba(95, 123, 143, 0.42)"
+    for x in range(8):
+        fig.add_trace(go.Scatter3d(
+            x=[x, x], y=[0, 6], z=[0.04, 0.04], mode="lines",
+            line={"color": grid_color, "width": 2}, hoverinfo="skip", showlegend=False,
+        ))
+    for y in range(7):
+        fig.add_trace(go.Scatter3d(
+            x=[0, 7], y=[y, y], z=[0.04, 0.04], mode="lines",
+            line={"color": grid_color, "width": 2}, hoverinfo="skip", showlegend=False,
+        ))
+
+    tiles = view["tiles"]
+    fig.add_trace(go.Scatter3d(
+        x=[tile["x"] for tile in tiles],
+        y=[tile["y"] for tile in tiles],
+        z=[0.1] * len(tiles),
+        text=[str(tile["day"]) for tile in tiles],
+        mode="text",
+        textfont={"size": 11, "color": "#E6EDF4"},
+        hoverinfo="skip",
+        showlegend=False,
+    ))
+
+    impact_style = {
+        "HIGH": ("ALTO", "#FF5964", 10),
+        "MEDIUM": ("MÉDIO", "#F4C95D", 8),
+        "LOW": ("BAIXO", "#55C7D9", 7),
+        "HOLIDAY": ("FERIADO", "#92A1B2", 7),
+        "UNKNOWN": ("N/D", "#7D8996", 6),
+    }
+    events_per_day = {}
+    for point in view["points"]:
+        events_per_day[point["day"]] = events_per_day.get(point["day"], 0) + 1
+    for impact, (impact_label, color, marker_size) in impact_style.items():
+        points = [point for point in view["points"] if point["impact"] == impact]
+        if not points:
+            continue
+        stem_x, stem_y, stem_z = [], [], []
+        for point in points:
+            stem_x.extend([point["x"], point["x"], None])
+            stem_y.extend([point["y"], point["y"], None])
+            stem_z.extend([0.1, point["z"], None])
+        fig.add_trace(go.Scatter3d(
+            x=stem_x, y=stem_y, z=stem_z, mode="lines",
+            line={"color": color, "width": 4}, hoverinfo="skip", showlegend=False,
+        ))
+        labels = [
+            f"{point['currency']} · {point['label'][:14]}"
+            if impact == "HIGH" and events_per_day.get(point["day"], 0) <= 3 else ""
+            for point in points
+        ]
+        customdata = [[
+            point["date"], point["time"], point["country_label"], impact_label,
+            point["label"], point["actual"], point["forecast"], point["previous"], point["source"],
+        ] for point in points]
+        fig.add_trace(go.Scatter3d(
+            x=[point["x"] for point in points],
+            y=[point["y"] for point in points],
+            z=[point["z"] for point in points],
+            mode="markers+text" if any(labels) else "markers",
+            text=labels if any(labels) else None,
+            textposition="top center",
+            textfont={"size": 9, "color": color},
+            marker={"size": marker_size, "color": color, "line": {"color": "#101820", "width": 1}},
+            customdata=customdata,
+            hovertemplate=(
+                "<b>%{customdata[4]}</b><br>%{customdata[0]} · %{customdata[1]}<br>"
+                "%{customdata[2]} · impacto %{customdata[3]}<br>"
+                "Realizado: %{customdata[5]}<br>Consenso: %{customdata[6]}<br>"
+                "Anterior: %{customdata[7]}<br>Fonte: %{customdata[8]}<extra></extra>"
+            ),
+            name=f"Impacto {impact_label.lower()}",
+            showlegend=True,
+        ))
+
+    fig.update_layout(
+        height=660,
+        margin={"l": 0, "r": 0, "t": 12, "b": 0},
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(12,18,25,0.94)",
+        font={"color": "#DCE5EC", "family": "sans-serif"},
+        legend={"orientation": "h", "yanchor": "bottom", "y": 1.01, "x": 0.0},
+        scene={
+            "bgcolor": "rgba(12,18,25,0.94)",
+            "aspectmode": "manual",
+            "aspectratio": {"x": 1.55, "y": 1.2, "z": 0.62},
+            "camera": {"eye": {"x": 1.65, "y": -1.65, "z": 1.15}, "up": {"x": 0, "y": 0, "z": 1}},
+            "xaxis": {"range": [0, 7], "tickvals": [i + 0.5 for i in range(7)], "ticktext": weekdays, "title": "", "showbackground": True, "backgroundcolor": "#10171F", "gridcolor": "#293746", "zeroline": False},
+            "yaxis": {"range": [0, 6], "tickvals": [i + 0.5 for i in range(6)], "ticktext": [f"Sem {6 - i}" for i in range(6)], "title": "", "showbackground": True, "backgroundcolor": "#10171F", "gridcolor": "#293746", "zeroline": False},
+            "zaxis": {"range": [0, 3], "tickvals": [0.1, 1.05, 1.8, 2.55], "ticktext": ["Base", "Baixo", "Médio", "Alto"], "title": "", "showbackground": True, "backgroundcolor": "#10171F", "gridcolor": "#293746", "zeroline": False},
+        },
+        uirevision=f"resumo-economic-month-{month_start.year}-{month_start.month}-{st.session_state[reset_key]}",
+    )
+    st.plotly_chart(
+        fig,
+        use_container_width=True,
+        config={"displaylogo": False, "displayModeBar": True, "scrollZoom": True, "responsive": True},
+        key=f"resumo_month_economic_3d_{month_start.year}_{month_start.month}",
+    )
+    if view["event_count"]:
+        st.caption(
+            f"{view['event_count']} evento(s) visível(is) em {view['event_days']} dia(s) · "
+            f"alto {view['impact_counts'].get('HIGH', 0)} · médio {view['impact_counts'].get('MEDIUM', 0)} · "
+            "marcadores mais altos indicam maior impacto informado pela fonte."
+        )
+    else:
+        st.info("Não há eventos do mês com estes filtros na cobertura disponível. Ajuste os filtros ou navegue para outro mês.")
+
+
 @st.fragment(run_every=30)
 def render_resumo_market_rotation_radar():
     import plotly.graph_objects as go
@@ -12732,6 +12991,8 @@ def pagina_resumo():
         st.markdown("#### Curva de juros americana")
         render_yield_curve_regime_panel()
         render_koyfin_terminal_trading_embed()
+
+    _render_resumo_month_calendar_3d(events, today)
 
     _render_resumo_executive_summary(
         global_data,
