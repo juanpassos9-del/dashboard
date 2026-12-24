@@ -11341,9 +11341,9 @@ def _render_resumo_day_calendar_brief(events, today, now, global_data):
 def _render_resumo_stock_heatmaps():
     heatmap_height = 500
 
-    def widget_markup(data_source, exchanges=None):
+    def widget_markup(data_source):
         config = json.dumps({
-            "exchanges": exchanges or [],
+            "exchanges": [],
             "dataSource": data_source,
             "grouping": "sector",
             "blockSize": "market_cap_basic",
@@ -11373,7 +11373,7 @@ def _render_resumo_stock_heatmaps():
 
     components.html(widget_markup("SPX500"), height=heatmap_height + 8, scrolling=False)
     components.html(
-        widget_markup("IBOVESPA", exchanges=["BMFBOVESPA"]),
+        widget_markup("Brazil"),
         height=heatmap_height + 8,
         scrolling=False,
     )
