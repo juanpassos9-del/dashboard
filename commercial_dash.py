@@ -11339,7 +11339,7 @@ def _render_resumo_day_calendar_brief(events, today, now, global_data):
 
 
 def _render_resumo_stock_heatmaps():
-    heatmap_height = 1500
+    heatmap_height = 1000
 
     def widget_markup(data_source):
         config = json.dumps({
