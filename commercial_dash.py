@@ -11371,14 +11371,8 @@ def _render_resumo_stock_heatmaps():
         </div>
         """
 
-    widget_html = f"""
-    <style>
-      html, body {{ margin:0; padding:0; background:transparent; overflow:hidden; }}
-    </style>
-    {widget_markup("SPX500")}
-    {widget_markup("IBOVESPA")}
-    """
-    components.html(widget_html, height=2 * (heatmap_height + 4), scrolling=False)
+    components.html(widget_markup("SPX500"), height=heatmap_height + 8, scrolling=False)
+    components.html(widget_markup("IBOVESPA"), height=heatmap_height + 8, scrolling=False)
 
 
 @st.fragment(run_every=10)
