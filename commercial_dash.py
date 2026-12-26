@@ -49,7 +49,7 @@ from execution.fx_intelligence import (
     build_fx_macro_correlation_rows,
     currency_strength_from_pair_returns,
 )
-from execution.oil_intelligence import EIA_SERIES, fetch_oil_fundamentals
+from execution.oil_intelligence import EIA_SERIES, extract_oil_asset_quotes, fetch_oil_fundamentals
 
 
 # ── Configuração da Página ──────────────────────────────────────────────────
@@ -2779,26 +2779,7 @@ def _cached_oil_fundamentals(api_key: str, refresh_nonce: int = 0) -> dict:
 
 
 def _oil_asset_quotes(global_data: dict | None) -> dict[str, dict]:
-    categories = (global_data or {}).get("categories", global_data or {})
-    assets = [
-        row
-        for rows in categories.values() if isinstance(rows, list)
-        for row in rows if isinstance(row, dict)
-    ] if isinstance(categories, dict) else []
-    result = {}
-    for label, aliases in (
-        ("Brent", {"BZ=F", "BRENT", "BRENT OIL", "UKOIL"}),
-        ("WTI", {"CL=F", "WTI", "PETRÓLEO WTI", "USOIL"}),
-    ):
-        normalized_aliases = {alias.upper() for alias in aliases}
-        match = next((
-            row for row in assets
-            if any(str(row.get(field) or "").strip().upper() in normalized_aliases
-                   for field in ("symbol", "ticker", "name", "source_symbol", "display_symbol"))
-        ), None)
-        if match:
-            result[label] = match
-    return result
+    return extract_oil_asset_quotes(global_data)
 
 
 def _render_oil_ais_routes(go):

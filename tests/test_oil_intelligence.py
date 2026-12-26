@@ -2,7 +2,12 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from execution.oil_intelligence import _request_series, _series_metrics, fetch_oil_fundamentals
+from execution.oil_intelligence import (
+    _request_series,
+    _series_metrics,
+    extract_oil_asset_quotes,
+    fetch_oil_fundamentals,
+)
 from execution.terminal_market_intelligence import build_terminal_market_brief
 
 
@@ -33,6 +38,26 @@ def test_fetch_without_eia_key_is_explicit_and_does_not_make_request():
     request.assert_not_called()
     assert result["status"] == "missing_key"
     assert result["series"] == {}
+
+
+def test_oil_quote_selection_uses_futures_symbols_and_not_etf_proxies():
+    payload = {"categories": {"oil": [
+        {"symbol": "BNO", "name": "Brent ETF", "price": 30},
+        {"symbol": "BZ=F", "source_symbol": "TVC:UKOIL", "price": 87.96},
+        {"symbol": "CL=F", "source_symbol": "TVC:USOIL", "price": 80.62},
+    ]}}
+
+    quotes = extract_oil_asset_quotes(payload)
+
+    assert quotes["Brent"]["price"] == 87.96
+    assert quotes["WTI"]["price"] == 80.62
+
+
+def test_oil_quote_selection_ignores_missing_or_invalid_prices():
+    assert extract_oil_asset_quotes({"categories": {"oil": [
+        {"symbol": "BZ=F", "price": None},
+        {"symbol": "CL=F", "price": float("nan")},
+    ]}}) == {}
 
 
 def test_request_series_splits_grouped_eia_rows_by_series_id():

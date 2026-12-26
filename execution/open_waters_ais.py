@@ -408,6 +408,11 @@ def build_open_waters_3d_payload(points: pd.DataFrame, limit: int = 12) -> dict[
     if not required.issubset(points.columns):
         return {"routes": [], "vessels": []}
 
+    track_points = points.copy()
+    for column in ("vessel_name", "vessel_type", "sog", "cog", "imo"):
+        if column not in track_points:
+            track_points[column] = None
+
     palette = [
         [39, 215, 196, 220], [255, 159, 67, 220], [125, 211, 252, 220],
         [192, 132, 252, 220], [163, 230, 53, 220], [251, 113, 133, 220],
@@ -416,24 +421,26 @@ def build_open_waters_3d_payload(points: pd.DataFrame, limit: int = 12) -> dict[
     ]
     routes: list[dict[str, Any]] = []
     vessels: list[dict[str, Any]] = []
-    counts = points.groupby("mmsi", sort=False).size().sort_values(ascending=False)
+    counts = track_points.groupby("mmsi", sort=False).size().sort_values(ascending=False)
     for index, mmsi in enumerate(counts.head(max(1, int(limit))).index):
-        vessel_points = points[points["mmsi"] == mmsi].sort_values("timestamp")
+        vessel_points = track_points[track_points["mmsi"] == mmsi].sort_values("timestamp")
         if vessel_points.empty:
             continue
         latest = vessel_points.iloc[-1]
         name = str(latest.get("vessel_name") or "Petroleiro").strip()
         source = str(latest.get("source") or "Fonte não informada")
         color = palette[index % len(palette)]
-        if len(vessel_points) > 1:
-            routes.append({
-                "path": [[float(row.longitude), float(row.latitude)] for row in vessel_points.itertuples()],
-                "name": name,
-                "mmsi": str(mmsi),
-                "source": source,
-                "point_count": int(len(vessel_points)),
-                "color": color,
-            })
+        for track in tanker_track_segments(vessel_points, [str(mmsi)]):
+            for segment_index, segment in enumerate(track["segments"]):
+                routes.append({
+                    "path": [[point["longitude"], point["latitude"]] for point in segment],
+                    "name": name,
+                    "mmsi": str(mmsi),
+                    "source": source,
+                    "point_count": int(len(segment)),
+                    "segment_index": segment_index,
+                    "color": color,
+                })
 
         longitude = float(latest["longitude"])
         latitude = float(latest["latitude"])
@@ -447,7 +454,7 @@ def build_open_waters_3d_payload(points: pd.DataFrame, limit: int = 12) -> dict[
             "sog": _number(latest.get("sog")),
             "cog": course,
             "color": color,
-            "heading_marker": "▲" if course is not None else "•",
+            "heading_marker": "^" if course is not None else ".",
             "heading_angle": float(course or 0.0),
         }
         if course is not None:

@@ -45,6 +45,7 @@ def test_snapshot_normalizer_filters_to_valid_tanker_positions():
 
 def test_stream_collector_uses_static_type_then_records_tanker_positions_only():
     collector = OpenWatersAISCollector()
+    event_time = pd.Timestamp.now(tz="UTC").isoformat()
     static_event = {
         "type": "event", "mmsi": 123456789, "msg_type": "ShipStaticData",
         "source": "udp:receiver-a",
@@ -52,7 +53,7 @@ def test_stream_collector_uses_static_type_then_records_tanker_positions_only():
     }
     position_event = {
         "type": "event", "mmsi": 123456789, "msg_type": "PositionReport",
-        "time": "2026-12-26T14:01:00Z", "lat": 25.1, "lon": 55.2, "source": "udp:receiver-a",
+        "time": event_time, "lat": 25.1, "lon": 55.2, "source": "udp:receiver-a",
         "message": {"UserID": 123456789, "Sog": 12.4, "Cog": 91.0},
     }
     cargo_event = {
@@ -72,7 +73,7 @@ def test_stream_collector_uses_static_type_then_records_tanker_positions_only():
     assert points.iloc[0]["imo"] == "7654321"
     assert points.iloc[0]["sog"] == 12.4
     assert points.iloc[0]["source"] == "udp:receiver-a"
-    assert status["last_event_at"] == "2026-12-26T14:01:00+00:00"
+    assert status["last_event_at"] == event_time
 
 
 def test_tracks_are_built_from_observed_stream_positions():
@@ -101,9 +102,23 @@ def test_3d_payload_uses_observed_tracks_and_heading_aligned_hulls():
     assert payload["routes"][0]["point_count"] == 2
     assert len(payload["vessels"]) == 2
     assert len(payload["vessels"][0]["polygon"]) == 7
-    assert payload["vessels"][0]["heading_marker"] == "▲"
+    assert payload["vessels"][0]["heading_marker"] == "^"
     assert payload["vessels"][0]["heading_angle"] == 90.0
     assert "polygon" not in payload["vessels"][1]
+
+
+def test_3d_payload_splits_route_after_observation_gap():
+    points = pd.DataFrame([
+        {"mmsi": "1", "timestamp": pd.Timestamp("2026-12-26T14:00:00Z"), "latitude": 25.0, "longitude": 55.0, "vessel_name": "TANKER", "sog": 12, "cog": 90, "source": "udp:station"},
+        {"mmsi": "1", "timestamp": pd.Timestamp("2026-12-26T14:01:00Z"), "latitude": 25.0, "longitude": 55.001, "vessel_name": "TANKER", "sog": 12, "cog": 90, "source": "udp:station"},
+        {"mmsi": "1", "timestamp": pd.Timestamp("2026-12-26T14:50:00Z"), "latitude": 25.0, "longitude": 55.005, "vessel_name": "TANKER", "sog": 12, "cog": 90, "source": "udp:station"},
+        {"mmsi": "1", "timestamp": pd.Timestamp("2026-12-26T14:51:00Z"), "latitude": 25.0, "longitude": 55.006, "vessel_name": "TANKER", "sog": 12, "cog": 90, "source": "udp:station"},
+    ])
+
+    payload = build_open_waters_3d_payload(points)
+
+    assert len(payload["routes"]) == 2
+    assert [route["point_count"] for route in payload["routes"]] == [2, 2]
 
 
 def test_3d_payload_serializes_as_interactive_pydeck_map():

@@ -131,6 +131,36 @@ def _mean_recent(rows: list[dict[str, Any]], count: int) -> float | None:
     return statistics.mean(clean) if len(clean) == count else None
 
 
+def extract_oil_asset_quotes(global_data: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """Select Brent/WTI futures from the shared market snapshot, not ETF proxies."""
+    payload = global_data if isinstance(global_data, dict) else {}
+    categories = payload.get("categories", payload)
+    if not isinstance(categories, dict):
+        return {}
+    assets = [
+        row
+        for rows in categories.values() if isinstance(rows, list)
+        for row in rows if isinstance(row, dict)
+    ]
+    aliases = {
+        "Brent": {"BZ=F", "BRENT", "BRENT OIL", "UKOIL", "TVC:UKOIL", "NYMEX:BZ1!"},
+        "WTI": {"CL=F", "WTI", "WTI OIL", "USOIL", "TVC:USOIL", "NYMEX:CL1!"},
+    }
+    output: dict[str, dict[str, Any]] = {}
+    for label, symbols in aliases.items():
+        normalized = {symbol.upper() for symbol in symbols}
+        quote = next((
+            row for row in assets
+            if any(
+                str(row.get(field) or "").strip().upper() in normalized
+                for field in ("symbol", "ticker", "name", "source_symbol", "display_symbol")
+            ) and (_finite_number(row.get("price", row.get("last"))) or 0) > 0
+        ), None)
+        if quote is not None:
+            output[label] = quote
+    return output
+
+
 def build_supply_pressure(series_rows: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
     """Build a transparent heuristic score; positive means tighter fundamentals."""
     metrics = {name: _series_metrics(series_rows.get(name) or []) for name in EIA_SERIES}
