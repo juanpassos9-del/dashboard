@@ -14725,14 +14725,14 @@ def get_watchlist_quant_cached(global_data, schema_version="watchlist_quant_v4")
 def pagina_watchlist_quant():
     """Quant screening using dashboard/watchlist universe."""
     st.title("WATCHLIST QUANT")
-    st.caption("Screening quantitativo com Momentum, Reversao a Media, Pairs/StatArb, Cointegracao, Event-driven, Volatility e Crypto Quant.")
+    st.caption("Triagem de tendência, desvios, pares estatísticos e regime de volatilidade, com a origem dos preços visível.")
 
     global_data = get_global_markets_data()
     if st.button("Atualizar WATCHLIST QUANT", type="primary", use_container_width=True, key="watchlist_quant_refresh"):
         get_watchlist_quant_cached.clear()
 
     try:
-        payload = get_watchlist_quant_cached(global_data, "watchlist_quant_v7")
+        payload = get_watchlist_quant_cached(global_data, "watchlist_quant_v8")
     except Exception as e:
         st.error(f"Nao foi possivel gerar o screening quant agora: {e}")
         return
@@ -14740,7 +14740,7 @@ def pagina_watchlist_quant():
     st.markdown(
         f"""
         <style>
-          .quant-kpis {{display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:10px; margin:10px 0 18px;}}
+          .quant-kpis {{display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin:10px 0 18px;}}
           .quant-kpi {{background:#0B1220; border:1px solid #1F2937; border-radius:8px; padding:12px;}}
           .quant-kpi span {{display:block; color:#94A3B8; font-size:.72rem; font-weight:900; text-transform:uppercase;}}
           .quant-kpi strong {{display:block; color:#F8FAFC; font-size:1.05rem; margin-top:5px;}}
@@ -14748,60 +14748,78 @@ def pagina_watchlist_quant():
           @media (max-width: 1100px) {{.quant-kpis {{grid-template-columns:repeat(2,minmax(0,1fr));}}}}
         </style>
         <div class="quant-kpis">
-          <div class="quant-kpi"><span>Ativos carregados</span><strong>{payload.get('assets_loaded', 0)}</strong></div>
-          <div class="quant-kpi"><span>Top Momentum</span><strong>{html.escape(str(payload.get('summary', {}).get('top_momentum', '---')))}</strong></div>
-          <div class="quant-kpi"><span>Top Reversao</span><strong>{html.escape(str(payload.get('summary', {}).get('top_reversion', '---')))}</strong></div>
-          <div class="quant-kpi"><span>Top Event</span><strong>{html.escape(str(payload.get('summary', {}).get('top_event', '---')))}</strong></div>
-          <div class="quant-kpi"><span>Top Volatility</span><strong>{html.escape(str(payload.get('summary', {}).get('top_volatility', '---')))}</strong></div>
-          <div class="quant-kpi"><span>Top Crypto</span><strong>{html.escape(str(payload.get('summary', {}).get('top_crypto', '---')))}</strong></div>
+          <div class="quant-kpi"><span>Ativos com histórico</span><strong>{payload.get('assets_loaded', 0)}</strong></div>
+          <div class="quant-kpi"><span>Preço WS fresco</span><strong>{payload.get('screen_realtime_assets', 0)}</strong></div>
+          <div class="quant-kpi"><span>Preço diário/fallback</span><strong>{payload.get('screen_daily_assets', 0)}</strong></div>
+          <div class="quant-kpi"><span>Atualizado</span><strong>{html.escape(str(payload.get('generated_at', '---')))}</strong></div>
         </div>
-        <div class="quant-note">Modelo local e deterministico. Os sinais sao rankings quantitativos para triagem, nao execucao automatica.</div>
+        <div class="quant-note">Triagem quantitativa; não envia ordens. “WS fresco” descreve o preço atual, não a frequência do histórico usado nos indicadores.</div>
         """,
         unsafe_allow_html=True,
     )
     st.caption(
-        f"Preços atuais: {payload.get('realtime_assets', 0)} ativos com WebSocket fresco; "
-        "os demais usam o último fechamento diário do Yahoo. Indicadores históricos e testes de cointegração continuam baseados em candles diários."
+        "As janelas, médias, volatilidade e cointegração usam candles diários do Yahoo. "
+        "Quando há rota e tick com até 20s, o WebSocket atualiza o preço; sem isso, a leitura usa o último fechamento diário."
     )
 
     def fmt_quant_df(rows: list[dict[str, Any]], cols: list[str], rename: dict[str, str]):
         if not rows:
             st.info("Sem sinais suficientes neste bloco agora.")
             return
-        df = pd.DataFrame(rows)
+        prepared = []
+        for row in rows:
+            item = dict(row)
+            age = item.get("quote_age_seconds")
+            if item.get("is_realtime"):
+                item["quote_freshness"] = f"WS · {float(age):.0f}s" if age is not None else "WS fresco"
+                item["data_source"] = item.get("price_source") or "WebSocket"
+            elif item.get("price_mode"):
+                item["quote_freshness"] = item["price_mode"]
+                sources = item.get("quote_sources") or {}
+                item["data_source"] = " + ".join(str(value) for value in sources.values() if value) or item["price_mode"]
+                ages = item.get("quote_ages_seconds") or {}
+                age_labels = [f"{key}: {float(value):.0f}s" for key, value in ages.items() if value is not None]
+                if age_labels and "WS" in str(item["price_mode"]):
+                    item["quote_freshness"] += " · " + ", ".join(age_labels)
+            else:
+                item["quote_freshness"] = "Diário"
+                item["data_source"] = item.get("price_source") or "Yahoo Finance diário"
+            prepared.append(item)
+        df = pd.DataFrame(prepared)
         df = df[[col for col in cols if col in df.columns]].rename(columns=rename)
         st.dataframe(df, hide_index=True, use_container_width=True, height=min(520, 38 + len(df) * 36))
 
-    tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs(["Momentum", "Reversao a Media", "Pairs / StatArb", "Cointegração", "Event-driven", "Volatility", "Crypto Quant", "Anomalia de retornos"])
+    tab1, tab2, tab3, tab4 = st.tabs(["Tendência", "Desvios", "Pares / Spreads", "Volatilidade"])
     with tab1:
-        st.markdown("#### Momentum / Trend Following")
+        st.markdown("#### Tendência e momentum · todas as classes")
         fmt_quant_df(
             payload.get("momentum", []),
-            ["symbol", "block", "direction", "score", "price", "entry", "stop", "target", "ret20", "ret60", "vol20", "setup"],
+            ["symbol", "block", "direction", "price", "ret20", "ret60", "ma20", "ma50", "vol20", "history_observations", "quote_freshness", "data_source", "setup"],
             {
-                "symbol": "Ativo", "block": "Classe", "direction": "Direcao", "score": "Score",
-                "price": "Preco", "entry": "Entrada", "stop": "Stop", "target": "Alvo",
-                "ret20": "Ret 20d %", "ret60": "Ret 60d %", "vol20": "Vol 20d %", "setup": "Setup",
+                "symbol": "Ativo", "block": "Classe", "direction": "Estrutura", "price": "Preço atual",
+                "ret20": "Ret. 20d %", "ret60": "Ret. 60d %", "ma20": "MA20", "ma50": "MA50",
+                "vol20": "Vol. anualizada 20d %", "history_observations": "Pregões",
+                "quote_freshness": "Atualização", "data_source": "Fonte do preço", "setup": "Condição observada",
             },
         )
     with tab2:
-        st.markdown("#### Mean Reversion / Z-score")
+        st.markdown("#### Desvio em relação à média")
+        st.caption("Afastamento da MA20 é uma medida descritiva; não confirma reversão por si só.")
         fmt_quant_df(
             payload.get("mean_reversion", []),
-            ["symbol", "block", "direction", "score", "price", "entry", "stop", "target", "z20", "vol20", "setup"],
+            ["symbol", "block", "direction", "price", "ma20", "z20", "vol20", "history_observations", "quote_freshness", "data_source", "setup"],
             {
-                "symbol": "Ativo", "block": "Classe", "direction": "Direcao", "score": "Score",
-                "price": "Preco", "entry": "Entrada", "stop": "Stop", "target": "Alvo",
-                "z20": "Z 20d", "vol20": "Vol 20d %", "setup": "Setup",
+                "symbol": "Ativo", "block": "Classe", "direction": "Desvio", "price": "Preço atual",
+                "ma20": "MA20", "z20": "Z distância MA20", "vol20": "Vol. anualizada 20d %",
+                "history_observations": "Pregões", "quote_freshness": "Atualização", "data_source": "Fonte do preço",
+                "setup": "Leitura",
             },
         )
     with tab3:
-        st.markdown("#### Pairs Trading / StatArb")
+        st.markdown("#### Pair trade · S&P 500 × Nasdaq")
         pair_trade = payload.get("benchmark_pair_trade", {})
-        st.markdown("##### Pair trading · S&P 500 × Nasdaq")
         st.caption(
-            "Modelo independente da anomalia de retornos: spread de log-preços com hedge ratio OLS e teste Engle–Granger. "
-            "Leitura exploratória para paper trading; não envia ordens nem dimensiona contratos."
+            "Spread de log-preços com hedge ratio OLS e teste Engle–Granger. A anomalia de retornos na aba Desvios é outro modelo."
         )
         if not pair_trade.get("ready"):
             st.warning(pair_trade.get("reason", "Dados insuficientes para avaliar o par."))
@@ -14831,7 +14849,7 @@ def pagina_watchlist_quant():
             )
             st.caption(
                 f"O beta orienta o nocional relativo das pernas, mas não calcula quantidade de contratos; "
-                "multiplicadores, custos, slippage e funding ainda precisam entrar na validação walk-forward."
+                "multiplicadores e base dos proxies podem diferir entre instrumentos."
             )
             if pair_trade.get("half_life_days") is not None:
                 st.caption(f"Meia-vida estimada do spread: {pair_trade['half_life_days']:.1f} pregões; estimativa histórica, não prazo prometido de convergência.")
@@ -14879,63 +14897,33 @@ def pagina_watchlist_quant():
                     yaxis={"title": "Z-score do spread", "gridcolor": "#1E293B"},
                 )
                 st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
-        st.markdown("##### Pares do universo geral")
-        fmt_quant_df(
-            payload.get("pairs", []),
-            ["pair", "block", "long", "short", "corr", "zscore", "price_mode", "score", "setup"],
-            {
-                "pair": "Par", "block": "Classe", "long": "Comprar", "short": "Vender",
-                "corr": "Correlacao", "zscore": "Z Spread", "price_mode": "Preco atual", "score": "Score", "setup": "Setup",
-            },
-        )
-    with tab4:
-        st.markdown("#### Cointegração · Engle–Granger")
+        st.markdown("#### Outros pares com cointegração · Engle–Granger")
         st.caption("Preços ajustados diários do Yahoo, até 252 pregões. Exibe pares com q-value ≤ 10% após correção Benjamini–Hochberg; z-score |1,5| ou maior marca spread esticado. Cointegração histórica não garante reversão futura.")
         fmt_quant_df(
             payload.get("cointegration", []),
-            ["pair", "block", "direction", "long", "short", "hedge_ratio", "p_value", "q_value", "zscore", "price_mode", "half_life", "observations", "score", "setup"],
+            ["pair", "block", "direction", "long", "short", "hedge_ratio", "p_value", "q_value", "zscore", "price_mode", "half_life", "observations", "quote_freshness", "data_source", "setup"],
             {
                 "pair": "Par", "block": "Classe", "direction": "Leitura", "long": "Long", "short": "Short",
                 "hedge_ratio": "Hedge ratio", "p_value": "p-value", "q_value": "q-value FDR", "zscore": "Z spread",
-                "price_mode": "Preço atual", "half_life": "Meia-vida (dias)", "observations": "Observações", "score": "Score", "setup": "Estado",
+                "price_mode": "Modo preço", "half_life": "Meia-vida (dias)", "observations": "Pregões",
+                "quote_freshness": "Atualização", "data_source": "Fontes atuais", "setup": "Estado",
             },
         )
-    with tab5:
-        st.markdown("#### Event-driven")
-        fmt_quant_df(
-            payload.get("event_driven", []),
-            ["symbol", "block", "direction", "score", "price", "entry", "stop", "target", "ret20", "z20", "vol20", "setup"],
-            {
-                "symbol": "Ativo", "block": "Classe", "direction": "Direcao", "score": "Score",
-                "price": "Preco", "entry": "Entrada", "stop": "Stop", "target": "Alvo",
-                "ret20": "Impulso 20d %", "z20": "Z 20d", "vol20": "Vol 20d %", "setup": "Setup",
-            },
-        )
-    with tab6:
-        st.markdown("#### Volatility Regime")
+    with tab4:
+        st.markdown("#### Regime de volatilidade")
+        st.caption("Classifica compressão/expansão da volatilidade realizada; não atribui direção ao próximo movimento.")
         fmt_quant_df(
             payload.get("volatility", []),
-            ["symbol", "block", "regime", "direction", "score", "price", "entry", "stop", "target", "vol20", "vol252", "vol_ratio", "atr14", "atr_pct", "z20", "sigma252", "setup"],
+            ["symbol", "block", "regime", "price", "vol20", "vol252", "vol_ratio", "atr14", "atr_pct", "z20", "sigma252", "history_observations", "quote_freshness", "data_source", "setup"],
             {
-                "symbol": "Ativo", "block": "Classe", "regime": "Regime Vol", "direction": "Acao", "score": "Score",
-                "price": "Preco", "entry": "Referencia", "stop": "Stop", "target": "Alvo",
-                "vol20": "Vol 20d %", "vol252": "Vol 252d %", "vol_ratio": "Vol 20/252",
-                "atr14": "ATR 14", "atr_pct": "ATR %", "z20": "Z 20d", "sigma252": "Sigma 252",
+                "symbol": "Ativo", "block": "Classe", "regime": "Regime", "price": "Preço atual",
+                "vol20": "Vol. anualizada 20d %", "vol252": "Vol. anualizada 252d %", "vol_ratio": "Razão 20/252",
+                "atr14": "ATR14 diário", "atr_pct": "ATR14 %", "z20": "Z distância MA20", "sigma252": "Desvio 252d",
+                "history_observations": "Pregões", "quote_freshness": "Atualização", "data_source": "Fonte do preço",
                 "setup": "Leitura",
             },
         )
-    with tab7:
-        st.markdown("#### Crypto Quant")
-        fmt_quant_df(
-            payload.get("crypto_quant", []),
-            ["symbol", "block", "direction", "score", "price", "entry", "stop", "target", "ret20", "ret60", "vol20", "setup"],
-            {
-                "symbol": "Ativo", "block": "Classe", "direction": "Direcao", "score": "Score",
-                "price": "Preco", "entry": "Entrada", "stop": "Stop", "target": "Alvo",
-                "ret20": "Ret 20d %", "ret60": "Ret 60d %", "vol20": "Vol 20d %", "setup": "Setup",
-            },
-        )
-    with tab8:
+    with tab2:
         anomaly = payload.get("return_anomaly", {})
         st.markdown("#### S&P 500 × Nasdaq 100 · divergência de retornos")
         st.caption(
@@ -14974,7 +14962,7 @@ def pagina_watchlist_quant():
                 )
                 st.markdown(
                     f"**Hipótese de par:** long **{anomaly['long']}** / short **{anomaly['short']}**. "
-                    "É uma posição relativa: busca a redução da divergência, não prevê que o ativo comprado suba sozinho."
+                "É uma hipótese de convergência relativa, não uma relação confirmada nem previsão de alta isolada do ativo comprado."
                 )
                 st.markdown(f"**O que observar:** {action_guidance}")
             else:
@@ -14988,8 +14976,15 @@ def pagina_watchlist_quant():
                 f"distância da média: {residual_gap:+.2f} p.p."
             )
             source_note = " + ".join(str(value) for value in anomaly.get("quote_sources", {}).values() if value)
+            quote_ages = anomaly.get("quote_ages_seconds", {})
+            age_note = " · ".join(
+                f"{label}: {float(quote_ages[key]):.0f}s"
+                for key, label in (("spx", "S&P"), ("nasdaq", "Nasdaq"))
+                if quote_ages.get(key) is not None
+            )
             st.caption(
                 f"Fonte atual: {anomaly['price_mode']}" + (f" ({source_note})" if source_note else "")
+                + (f" · idade: {age_note}" if age_note else "")
                 + f" · {anomaly['observations']} pregões na janela."
             )
             if anomaly["price_mode"] == "Yahoo · último candle diário":

@@ -94,4 +94,22 @@ def test_snapshot_uses_live_mark_without_replacing_daily_history():
     assert snapshot["is_realtime"] is True
     assert snapshot["price_source"] == "Hyperliquid WebSocket"
     assert snapshot["ret20"] > 0
+    assert snapshot["ma200"] is None
+    assert snapshot["vol252"] is None
+    assert snapshot["vol_ratio"] is None
+    assert snapshot["sigma252"] is None
+    assert snapshot["history_observations"] == 100
     assert frame["Close"].iloc[-1] == 100
+
+
+def test_snapshot_only_publishes_full_252_day_metrics_with_full_history():
+    close = pd.Series(np.linspace(90, 120, 252))
+    frame = pd.DataFrame({"Close": close, "High": close + 1, "Low": close - 1})
+    asset = {"ticker": "TEST", "symbol": "TST", "block": "EUA"}
+
+    snapshot = _snapshot(asset, frame)
+
+    assert snapshot["ma200"] is not None
+    assert snapshot["vol252"] is not None
+    assert snapshot["vol_ratio"] is not None
+    assert snapshot["sigma252"] is not None

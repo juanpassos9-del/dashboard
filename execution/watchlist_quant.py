@@ -122,7 +122,7 @@ def _snapshot(
     price = _safe_float((realtime_quote or {}).get("price"), historical_price)
     ma20 = _safe_float(close.rolling(20).mean().iloc[-1])
     ma50 = _safe_float(close.rolling(50).mean().iloc[-1])
-    ma200 = _safe_float(close.rolling(200).mean().iloc[-1], ma50)
+    ma200 = _safe_float(close.rolling(200).mean().iloc[-1]) if len(close) >= 200 else None
     def current_return(periods: int) -> float:
         if len(close) <= periods:
             return 0.0
@@ -134,24 +134,18 @@ def _snapshot(
     ret120 = current_return(120)
     vol20 = _safe_float(close.pct_change().tail(20).std() * math.sqrt(252) * 100, 0.0)
     vol60 = _safe_float(close.pct_change().tail(60).std() * math.sqrt(252) * 100, vol20)
-    vol252 = _safe_float(close.pct_change().tail(252).std() * math.sqrt(252) * 100, vol60)
+    returns = close.pct_change().dropna()
+    vol252 = _safe_float(returns.tail(252).std() * math.sqrt(252) * 100) if len(close) >= 252 else None
     atr14 = _atr(df)
-    z20 = 0.0
-    std20 = _safe_float(close.tail(20).std(), 0.0)
-    if std20 > 0:
-        z20 = (price - ma20) / std20
-    sigma252 = 0.0
-    std252 = _safe_float(close.tail(252).std(), 0.0)
-    mean252 = _safe_float(close.tail(252).mean(), ma200)
+    sigma252 = None
+    std252 = _safe_float(close.tail(252).std(), 0.0) if len(close) >= 252 else 0.0
+    mean252 = _safe_float(close.tail(252).mean(), 0.0) if len(close) >= 252 else 0.0
     if std252 > 0:
         sigma252 = (price - mean252) / std252
     atr_pct = (atr14 / price) * 100 if price > 0 else 0.0
-    vol_ratio = vol20 / vol252 if vol252 > 0 else 1.0
+    vol_ratio = vol20 / vol252 if vol252 is not None and vol252 > 0 else None
     price_std20 = _safe_float(close.tail(20).std(), 0.0)
-    if price_std20 > 0:
-        z20 = (price - ma20) / price_std20
-    if std252 > 0:
-        sigma252 = (price - mean252) / std252
+    z20 = (price - ma20) / price_std20 if price_std20 > 0 else 0.0
     return {
         **asset,
         "price": price,
@@ -173,6 +167,7 @@ def _snapshot(
         "atr_pct": atr_pct,
         "z20": z20,
         "sigma252": sigma252,
+        "history_observations": len(close),
         "support": _safe_float(df["Low"].astype(float).tail(20).min(), price),
         "resistance": _safe_float(df["High"].astype(float).tail(20).max(), price),
     }
@@ -181,200 +176,53 @@ def _snapshot(
 def _momentum_signal(s: dict[str, Any]) -> dict[str, Any]:
     up = s["price"] > s["ma50"] and s["ma20"] >= s["ma50"]
     down = s["price"] < s["ma50"] and s["ma20"] <= s["ma50"]
-    raw = 50 + s["ret20"] * 1.2 + s["ret60"] * 0.65 + (8 if up else -8 if down else 0)
-    score = max(0, min(100, raw - max(0, s["vol20"] - 45) * 0.18))
-    direction = "compra" if score >= 55 else "venda"
-    if direction == "venda":
-        entry = max(s["price"], s["ma20"])
-        stop = max(s["resistance"], entry + s["atr14"] * 2.0)
-        target = entry - s["atr14"] * 3.0
-    else:
-        entry = min(s["price"], s["ma20"])
-        stop = min(s["support"], entry - s["atr14"] * 2.0)
-        target = entry + s["atr14"] * 3.0
+    direction = "Viés de alta" if up else "Viés de baixa" if down else "Misto"
     return {
         **s,
         "strategy": "Momentum",
         "direction": direction,
-        "score": round(score, 1),
-        "entry": round(entry, 4),
-        "stop": round(stop, 4),
-        "target": round(target, 4),
-        "setup": "tendencia persistente" if direction == "compra" else "tendencia baixista persistente",
+        "setup": (
+            "Preço acima da MA50 e MA20 ≥ MA50" if up else
+            "Preço abaixo da MA50 e MA20 ≤ MA50" if down else
+            "Médias e preço sem alinhamento claro"
+        ),
     }
 
 
 def _mean_reversion_signal(s: dict[str, Any]) -> dict[str, Any] | None:
     if abs(s["z20"]) < 1.35:
         return None
-    direction = "venda" if s["z20"] > 1.35 else "compra"
-    score = min(100, 55 + abs(s["z20"]) * 14 + max(0, 35 - s["vol20"]) * 0.25)
-    entry = s["price"]
-    if direction == "venda":
-        stop = entry + max(s["atr14"] * 1.6, abs(entry - s["ma20"]) * 0.65)
-        target = s["ma20"]
-    else:
-        stop = entry - max(s["atr14"] * 1.6, abs(entry - s["ma20"]) * 0.65)
-        target = s["ma20"]
+    direction = "Desvio acima da média" if s["z20"] > 1.35 else "Desvio abaixo da média"
     return {
         **s,
         "strategy": "Mean Reversion",
         "direction": direction,
-        "score": round(score, 1),
-        "entry": round(entry, 4),
-        "stop": round(stop, 4),
-        "target": round(target, 4),
-        "setup": f"z-score 20d {s['z20']:.2f}; retorno esperado ate media 20",
-    }
-
-
-def _event_driven_signal(s: dict[str, Any]) -> dict[str, Any] | None:
-    impulse = abs(s["ret20"])
-    if impulse < 4.0 and abs(s["z20"]) < 1.1:
-        return None
-    direction = "compra" if s["ret20"] > 0 and s["price"] >= s["ma20"] else "venda"
-    score = min(100, 48 + impulse * 2.1 + abs(s["z20"]) * 8 + min(s["vol20"], 80) * 0.12)
-    entry = s["price"]
-    risk = max(s["atr14"] * 1.8, entry * 0.025)
-    if direction == "venda":
-        stop = entry + risk
-        target = entry - risk * 1.8
-    else:
-        stop = entry - risk
-        target = entry + risk * 1.8
-    return {
-        **s,
-        "strategy": "Event-driven",
-        "direction": direction,
-        "score": round(score, 1),
-        "entry": round(entry, 4),
-        "stop": round(stop, 4),
-        "target": round(target, 4),
-        "setup": f"impulso 20d {s['ret20']:.2f}% com z-score {s['z20']:.2f}; monitorar continuidade pos-catalisador",
+        "setup": f"Z de distância da MA20: {s['z20']:+.2f}; não confirma reversão por si só",
     }
 
 
 def _volatility_signal(s: dict[str, Any]) -> dict[str, Any] | None:
     if s["vol20"] <= 0 or s["atr14"] <= 0:
         return None
-    compression = (s["vol_ratio"] < 0.78 or s["vol20"] < 24) and abs(s["z20"]) < 1.0
-    expansion = (s["vol_ratio"] > 1.18 or s["vol20"] >= 38) and abs(s["z20"]) >= 1.0
-    stretched = abs(s.get("sigma252", 0.0)) >= 1.35 or abs(s["z20"]) >= 1.65
+    vol_ratio = s.get("vol_ratio")
+    compression = ((vol_ratio is not None and vol_ratio < 0.78) or s["vol20"] < 24) and abs(s["z20"]) < 1.0
+    expansion = ((vol_ratio is not None and vol_ratio > 1.18) or s["vol20"] >= 38) and abs(s["z20"]) >= 1.0
     if not compression and not expansion:
         return None
     if compression:
-        direction = "compressao / breakout"
         regime = "Compressao"
-    elif s["z20"] < 0:
-        direction = "reversao compra"
-        regime = "Expansao inferior"
     else:
-        direction = "reversao venda"
-        regime = "Expansao superior"
-    score = 58 + max(0, 1 - s["vol_ratio"]) * 34 if compression else 54 + min(s["vol20"], 90) * 0.34 + abs(s["z20"]) * 6 + (8 if stretched else 0)
-    entry = s["price"]
-    stop = entry + s["atr14"] * 1.5 if direction == "reversao venda" else entry - s["atr14"] * 1.5
-    target = entry - s["atr14"] * 2.4 if direction == "reversao venda" else entry + s["atr14"] * 2.4
+        regime = "Expansao"
+    ratio_text = f"{vol_ratio:.2f}x" if vol_ratio is not None else "janela longa indisponível"
     return {
         **s,
         "strategy": "Volatility",
-        "direction": direction,
         "regime": regime,
-        "score": round(max(0, min(100, score)), 1),
-        "entry": round(entry, 4),
-        "stop": round(stop, 4),
-        "target": round(target, 4),
-        "risk_unit": round(s["atr14"], 4),
-        "expected_1atr": round(s["atr14"] / entry * 100, 2) if entry else 0.0,
         "setup": (
-            f"vol20 {s['vol20']:.1f}% vs vol252 {s['vol252']:.1f}% ({s['vol_ratio']:.2f}x); "
-            f"z20 {s['z20']:.2f}; sigma252 {s.get('sigma252', 0.0):.2f}; "
-            f"risco base 1 ATR {s['atr_pct']:.2f}%"
+            f"Vol diária anualizada 20d {s['vol20']:.1f}% · relação 20d/252d {ratio_text}; "
+            f"regime sem leitura direcional"
         ),
     }
-
-
-def _crypto_quant_signal(s: dict[str, Any]) -> dict[str, Any] | None:
-    block = str(s.get("block", "")).lower()
-    sector = str(s.get("sector", "")).lower()
-    ticker = str(s.get("ticker", "")).upper()
-    if not any(token in f"{block} {sector} {ticker}" for token in ["cripto", "crypto", "btc", "eth", "sol", "usdt"]):
-        return None
-    trend_bias = s["ret20"] * 1.4 + s["ret60"] * 0.7
-    direction = "compra" if trend_bias >= 0 else "venda"
-    score = min(100, 52 + abs(trend_bias) * 0.9 + abs(s["z20"]) * 6 + min(s["vol20"], 120) * 0.08)
-    entry = s["price"]
-    risk = max(s["atr14"] * 2.1, entry * 0.035)
-    if direction == "venda":
-        stop = entry + risk
-        target = entry - risk * 2.0
-    else:
-        stop = entry - risk
-        target = entry + risk * 2.0
-    return {
-        **s,
-        "strategy": "Crypto Quant",
-        "direction": direction,
-        "score": round(score, 1),
-        "entry": round(entry, 4),
-        "stop": round(stop, 4),
-        "target": round(target, 4),
-        "setup": f"cripto beta; ret20 {s['ret20']:.2f}% ret60 {s['ret60']:.2f}% vol20 {s['vol20']:.2f}%",
-    }
-
-
-def _pairs_signals(
-    universe: list[dict[str, str]],
-    frames: dict[str, pd.DataFrame],
-    max_pairs: int = 12,
-    live_prices: dict[str, dict[str, Any]] | None = None,
-) -> list[dict[str, Any]]:
-    signals: list[dict[str, Any]] = []
-    by_ticker = {item["ticker"]: item for item in universe}
-    tickers = [ticker for ticker in frames if ticker in by_ticker]
-    closes = {}
-    for ticker in tickers:
-        close = frames[ticker]["Close"].astype(float).tail(160)
-        if len(close) >= 80:
-            closes[ticker] = close
-    for i, a in enumerate(list(closes.keys())):
-        for b in list(closes.keys())[i + 1:]:
-            if by_ticker.get(a, {}).get("block") != by_ticker.get(b, {}).get("block"):
-                continue
-            joined = pd.concat([closes[a], closes[b]], axis=1).dropna()
-            if len(joined) < 80:
-                continue
-            joined.columns = ["a", "b"]
-            corr = _safe_float(joined["a"].pct_change().corr(joined["b"].pct_change()), 0.0)
-            if corr < 0.72:
-                continue
-            ratio = joined["a"] / joined["b"]
-            mean = _safe_float(ratio.tail(80).mean(), 0.0)
-            std = _safe_float(ratio.tail(80).std(), 0.0)
-            if std <= 0:
-                continue
-            live_a = _safe_float((live_prices or {}).get(a, {}).get("price"), 0.0)
-            live_b = _safe_float((live_prices or {}).get(b, {}).get("price"), 0.0)
-            price_mode = "WebSocket" if live_a > 0 and live_b > 0 else "Yahoo diário"
-            current_ratio = live_a / live_b if live_a > 0 and live_b > 0 else _safe_float(ratio.iloc[-1], 0.0)
-            z = _safe_float((current_ratio - mean) / std, 0.0)
-            if abs(z) < 1.45:
-                continue
-            long_ticker, short_ticker = (b, a) if z > 0 else (a, b)
-            score = min(100, 50 + corr * 25 + abs(z) * 12)
-            signals.append({
-                "strategy": "Pairs/StatArb",
-                "pair": f"{by_ticker[a]['symbol']} / {by_ticker[b]['symbol']}",
-                "block": by_ticker[a]["block"],
-                "long": by_ticker[long_ticker]["symbol"],
-                "short": by_ticker[short_ticker]["symbol"],
-                "corr": round(corr, 2),
-                "zscore": round(z, 2),
-                "price_mode": price_mode,
-                "score": round(score, 1),
-                "setup": "spread acima da media" if z > 0 else "spread abaixo da media",
-            })
-    return sorted(signals, key=lambda row: row["score"], reverse=True)[:max_pairs]
 
 
 def _cointegration_signals(
@@ -431,8 +279,9 @@ def _cointegration_signals(
             live_a = _safe_float((live_prices or {}).get(ticker_a, {}).get("price"), 0.0)
             live_b = _safe_float((live_prices or {}).get(ticker_b, {}).get("price"), 0.0)
             if live_a > 0 and live_b > 0:
-                current_spread = math.log(live_a) - (intercept + hedge_ratio * math.log(live_b))
-                price_mode = "WebSocket"
+                current_spread = float(spread[-1]) + math.log(live_a / float(joined.iloc[-1, 0])) \
+                    - hedge_ratio * math.log(live_b / float(joined.iloc[-1, 1]))
+                price_mode = "WebSocket · variação relativa desde o fechamento"
             else:
                 current_spread = float(spread[-1])
                 price_mode = "Yahoo diário"
@@ -455,6 +304,14 @@ def _cointegration_signals(
                 "price_mode": price_mode,
                 "half_life": half_life,
                 "observations": len(joined),
+                "quote_sources": {
+                    "a": (live_prices or {}).get(ticker_a, {}).get("source"),
+                    "b": (live_prices or {}).get(ticker_b, {}).get("source"),
+                } if live_a > 0 and live_b > 0 else {},
+                "quote_ages_seconds": {
+                    "a": (live_prices or {}).get(ticker_a, {}).get("age_seconds"),
+                    "b": (live_prices or {}).get(ticker_b, {}).get("age_seconds"),
+                } if live_a > 0 and live_b > 0 else {},
             })
 
     if not candidates:
@@ -474,7 +331,6 @@ def _cointegration_signals(
             direction = "Neutro"
             long_ticker = short_ticker = None
             setup = "cointegrado; aguardando desvio do spread"
-        score = min(100.0, 65.0 * (1.0 - q_value) + min(35.0, abs(zscore) * 10.0))
         signals.append({
             "strategy": "Cointegração Engle-Granger",
             "pair": row["pair"],
@@ -489,7 +345,8 @@ def _cointegration_signals(
             "price_mode": row["price_mode"],
             "half_life": round(row["half_life"], 1) if row["half_life"] is not None else None,
             "observations": row["observations"],
-            "score": round(score, 1),
+            "quote_sources": row["quote_sources"],
+            "quote_ages_seconds": row["quote_ages_seconds"],
             "setup": setup,
         })
     return sorted(signals, key=lambda row: (row["q_value"], -abs(row["zscore"])))[:max_pairs]
@@ -662,6 +519,10 @@ def _return_anomaly_signal(
             "spx": (live_prices or {}).get("^GSPC", {}).get("source"),
             "nasdaq": (live_prices or {}).get("^IXIC", {}).get("source"),
         } if live_pair else {},
+        "quote_ages_seconds": {
+            "spx": (live_prices or {}).get("^GSPC", {}).get("age_seconds"),
+            "nasdaq": (live_prices or {}).get("^IXIC", {}).get("age_seconds"),
+        } if live_pair else {},
     }
 
 
@@ -822,54 +683,38 @@ def build_watchlist_quant(
         if snap:
             snapshots.append(snap)
 
-    momentum = sorted((_momentum_signal(s) for s in snapshots), key=lambda row: row["score"], reverse=True)[:max_items]
-    mean_reversion = sorted(
-        [signal for signal in (_mean_reversion_signal(s) for s in snapshots) if signal],
-        key=lambda row: row["score"],
+    momentum = sorted(
+        (_momentum_signal(s) for s in snapshots),
+        key=lambda row: (abs(row["ret20"]), abs(row["ret60"])),
         reverse=True,
     )[:max_items]
-    pairs = _pairs_signals(universe, frames, max_pairs=max_items, live_prices=live_prices)
+    mean_reversion = sorted(
+        [signal for signal in (_mean_reversion_signal(s) for s in snapshots) if signal],
+        key=lambda row: abs(row["z20"]),
+        reverse=True,
+    )[:max_items]
     cointegration = _cointegration_signals(universe, frames, max_pairs=max_items, live_prices=live_prices)
     return_anomaly = _return_anomaly_signal(frames, live_prices)
     benchmark_pair_trade = _benchmark_pair_trade(frames, live_prices)
-    event_driven = sorted(
-        [signal for signal in (_event_driven_signal(s) for s in snapshots) if signal],
-        key=lambda row: row["score"],
-        reverse=True,
-    )[:max_items]
     volatility = sorted(
         [signal for signal in (_volatility_signal(s) for s in snapshots) if signal],
-        key=lambda row: row["score"],
+        key=lambda row: abs(row["vol_ratio"] - 1) if row["vol_ratio"] is not None else row["vol20"],
         reverse=True,
     )[:max_items]
-    crypto_quant = sorted(
-        [signal for signal in (_crypto_quant_signal(s) for s in snapshots) if signal],
-        key=lambda row: row["score"],
-        reverse=True,
-    )[:max_items]
+    live_screen_assets = sum(bool(snapshot["is_realtime"]) for snapshot in snapshots)
     return {
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "assets_loaded": len(snapshots),
+        "screen_realtime_assets": live_screen_assets,
+        "screen_daily_assets": len(snapshots) - live_screen_assets,
         "realtime_assets": len(live_prices),
         "realtime_symbols": sorted(
             item["symbol"] for item in quant_assets if item["ticker"] in live_prices
         ),
         "momentum": momentum,
         "mean_reversion": mean_reversion,
-        "pairs": pairs,
         "cointegration": cointegration,
         "benchmark_pair_trade": benchmark_pair_trade,
         "return_anomaly": return_anomaly,
-        "event_driven": event_driven,
         "volatility": volatility,
-        "crypto_quant": crypto_quant,
-        "summary": {
-            "top_momentum": momentum[0]["symbol"] if momentum else "---",
-            "top_reversion": mean_reversion[0]["symbol"] if mean_reversion else "---",
-            "top_pair": pairs[0]["pair"] if pairs else "---",
-            "top_cointegration": cointegration[0]["pair"] if cointegration else "---",
-            "top_event": event_driven[0]["symbol"] if event_driven else "---",
-            "top_volatility": volatility[0]["symbol"] if volatility else "---",
-            "top_crypto": crypto_quant[0]["symbol"] if crypto_quant else "---",
-        },
     }
