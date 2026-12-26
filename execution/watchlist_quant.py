@@ -177,10 +177,24 @@ def _momentum_signal(s: dict[str, Any]) -> dict[str, Any]:
     up = s["price"] > s["ma50"] and s["ma20"] >= s["ma50"]
     down = s["price"] < s["ma50"] and s["ma20"] <= s["ma50"]
     direction = "Viés de alta" if up else "Viés de baixa" if down else "Misto"
+    price = _safe_float(s.get("price"), 0.0)
+    atr14 = _safe_float(s.get("atr14"), 0.0)
+    side = 1 if up else -1 if down else 0
+    levels_ready = side != 0 and price > 0 and atr14 > 0
+    entry_price = price if levels_ready else None
+    entry_limit = price + (side * 0.25 * atr14) if levels_ready else None
+    stop = price - (side * 1.5 * atr14) if levels_ready else None
+    target = price + (side * 3.0 * atr14) if levels_ready else None
     return {
         **s,
         "strategy": "Momentum",
         "direction": direction,
+        "entry_price": entry_price,
+        "entry_limit": entry_limit,
+        "entry_limit_side": "Teto" if up else "Piso" if down else "—",
+        "stop": stop,
+        "target": target,
+        "levels_status": "Referência ATR14 · não validada por backtest" if levels_ready else "Sem viés direcional ou ATR disponível",
         "setup": (
             "Preço acima da MA50 e MA20 ≥ MA50" if up else
             "Preço abaixo da MA50 e MA20 ≤ MA50" if down else
@@ -197,6 +211,12 @@ def _mean_reversion_signal(s: dict[str, Any]) -> dict[str, Any] | None:
         **s,
         "strategy": "Mean Reversion",
         "direction": direction,
+        "entry_price": None,
+        "entry_limit": None,
+        "entry_limit_side": "—",
+        "stop": None,
+        "target": None,
+        "levels_status": "Não gerados · desvio sem confirmação direcional",
         "setup": f"Z de distância da MA20: {s['z20']:+.2f}; não confirma reversão por si só",
     }
 
@@ -218,6 +238,7 @@ def _volatility_signal(s: dict[str, Any]) -> dict[str, Any] | None:
         **s,
         "strategy": "Volatility",
         "regime": regime,
+        "levels_status": "Não aplicável · regime sem direção",
         "setup": (
             f"Vol diária anualizada 20d {s['vol20']:.1f}% · relação 20d/252d {ratio_text}; "
             f"regime sem leitura direcional"
@@ -342,6 +363,10 @@ def _cointegration_signals(
             "p_value": round(row["p_value"], 4),
             "q_value": round(q_value, 4),
             "zscore": round(zscore, 2),
+            "entry_zscore": entry_zscore,
+            "spread_levels": (
+                f"Entrada candidata |Z| ≥ {entry_zscore:.1f}; alvo e invalidação não definidos neste screening"
+            ),
             "price_mode": row["price_mode"],
             "half_life": round(row["half_life"], 1) if row["half_life"] is not None else None,
             "observations": row["observations"],

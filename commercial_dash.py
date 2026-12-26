@@ -14735,7 +14735,7 @@ def pagina_watchlist_quant():
             get_watchlist_quant_cached.clear()
 
     try:
-        payload = get_watchlist_quant_cached(global_data, "watchlist_quant_v8")
+        payload = get_watchlist_quant_cached(global_data, "watchlist_quant_v9")
     except Exception as e:
         st.error(f"Nao foi possivel gerar o screening quant agora: {e}")
         return
@@ -14841,6 +14841,7 @@ def pagina_watchlist_quant():
         numeric_formats = {
             "Preço atual": "localized", "Ret. 20d %": "%+.2f%%", "Ret. 60d %": "%+.2f%%",
             "MA20": "localized", "MA50": "localized", "Vol. anualizada 20d %": "%.2f%%",
+            "Entrada ref.": "localized", "Limite (teto/piso)": "localized", "Stop": "localized", "Alvo": "localized",
             "Z distância MA20": "%+.2f", "Z spread": "%+.2f", "Z divergência": "%+.2f",
             "p-value": "%.4f", "q-value FDR": "%.4f", "Hedge ratio": "%.3f",
             "Meia-vida (dias)": "%.1f", "Vol. anualizada 252d %": "%.2f%%", "Razão 20/252": "%.2fx",
@@ -14851,13 +14852,23 @@ def pagina_watchlist_quant():
             for name, format_spec in numeric_formats.items()
             if name in df.columns
         }
+        level_help = {
+            "Entrada ref.": "Preço atual usado como referência; WebSocket fresco quando disponível, senão fechamento diário.",
+            "Limite (teto/piso)": "0,25 ATR da entrada: teto para viés de alta e piso para viés de baixa.",
+            "Stop": "Referência a 1,5 ATR contra o viés.",
+            "Alvo": "Referência a 3 ATR a favor do viés, equivalente a 2R frente ao stop de 1,5 ATR.",
+        }
+        for name, help_text in level_help.items():
+            if name in df.columns:
+                column_config[name] = st.column_config.NumberColumn(format="localized", help=help_text)
         for name in (
             "Ativo", "Par", "Fonte do preço", "Fontes atuais", "Atualização", "Frescor", "Frescor das pernas",
+            "Status dos níveis", "Níveis operacionais", "Alvo / stop", "Níveis em Z",
             "Condição observada", "Por que apareceu", "Interpretação", "Conclusão", "Leitura", "Estado",
         ):
             if name in df.columns:
                 column_config[name] = st.column_config.TextColumn(width="medium")
-        for name in ("Condição observada", "Por que apareceu", "Interpretação", "Conclusão"):
+        for name in ("Condição observada", "Por que apareceu", "Interpretação", "Conclusão", "Alvo / stop", "Níveis em Z"):
             if name in df.columns:
                 column_config[name] = st.column_config.TextColumn(width="large")
         st.dataframe(
@@ -14885,14 +14896,17 @@ def pagina_watchlist_quant():
             f"{up_count} com viés de alta · {down_count} com viés de baixa · {mixed_count} sem alinhamento",
             strongest_text + " O viés descreve a estrutura observada; não é uma ordem nem um gatilho isolado.",
         )
+        st.caption("Níveis de referência calculados pelo ATR14 diário: entrada no preço atual, limite de 0,25 ATR, stop de 1,5 ATR e alvo de 3 ATR (2R). São heurísticos, não validados por backtest; linhas sem viés direcional ficam sem níveis.")
         fmt_quant_df(
             momentum_rows,
-            ["symbol", "block", "direction", "price", "ret20", "ret60", "ma20", "ma50", "vol20", "history_observations", "quote_freshness", "data_source", "setup"],
+            ["symbol", "block", "direction", "price", "entry_price", "entry_limit", "stop", "target", "ret20", "ret60", "quote_freshness", "data_source", "levels_status", "setup"],
             {
                 "symbol": "Ativo", "block": "Classe", "direction": "Estrutura", "price": "Preço atual",
+                "entry_price": "Entrada ref.", "entry_limit": "Limite (teto/piso)", "stop": "Stop", "target": "Alvo",
                 "ret20": "Ret. 20d %", "ret60": "Ret. 60d %", "ma20": "MA20", "ma50": "MA50",
                 "vol20": "Vol. anualizada 20d %", "history_observations": "Amostra (pregões)",
-                "quote_freshness": "Frescor", "data_source": "Fonte do preço", "setup": "Por que apareceu",
+                "quote_freshness": "Frescor", "data_source": "Fonte do preço", "levels_status": "Status dos níveis",
+                "setup": "Por que apareceu",
             },
             "Sem histórico suficiente para classificar tendência.",
         )
@@ -14910,12 +14924,12 @@ def pagina_watchlist_quant():
         render_result(deviation_headline, deviation_detail, "warning" if most_stretched else "info")
         fmt_quant_df(
             deviation_rows,
-            ["symbol", "block", "direction", "price", "ma20", "z20", "vol20", "history_observations", "quote_freshness", "data_source", "setup"],
+            ["symbol", "block", "direction", "price", "z20", "entry_price", "entry_limit", "stop", "target", "levels_status", "quote_freshness", "data_source", "setup"],
             {
                 "symbol": "Ativo", "block": "Classe", "direction": "Desvio", "price": "Preço atual",
-                "ma20": "MA20", "z20": "Z distância MA20", "vol20": "Vol. anualizada 20d %",
-                "history_observations": "Amostra (pregões)", "quote_freshness": "Frescor", "data_source": "Fonte do preço",
-                "setup": "Por que apareceu",
+                "z20": "Z distância MA20", "entry_price": "Entrada ref.", "entry_limit": "Limite (teto/piso)",
+                "stop": "Stop", "target": "Alvo", "levels_status": "Status dos níveis",
+                "quote_freshness": "Frescor", "data_source": "Fonte do preço", "setup": "Por que apareceu",
             },
             "Nenhum ativo está fora do corte de desvio |Z| ≥ 1,35 agora.",
         )
@@ -14947,12 +14961,26 @@ def pagina_watchlist_quant():
                 render_result(
                     "Par sem distorção acionável pelo filtro", pair_trade["guidance"] + " A relação histórica não garante convergência futura."
                 )
+            st.markdown("##### Níveis do spread · não são preços por perna")
+            st.caption("Os cortes abaixo só servem como hipótese de pair trade se o teste de cointegração estiver validado; caso contrário, são apenas referências do modelo.")
+            pair_levels = pd.DataFrame([
+                {"Etapa": "Entrada candidata" if pair_trade["cointegrated"] else "Entrada bloqueada", "Condição Z": f"|Z| ≥ {pair_trade['entry_zscore']:.1f}", "Leitura": "Acima de +Z: short spread · abaixo de −Z: long spread"},
+                {"Etapa": "Alvo / zona de saída", "Condição Z": f"|Z| ≤ {pair_trade['exit_zscore']:.1f}", "Leitura": "Spread próximo da média histórica"},
+                {"Etapa": "Stop / invalidação", "Condição Z": f"|Z| ≥ {pair_trade['invalidation_zscore']:.1f}", "Leitura": "Hipótese invalidada; reavaliar o modelo"},
+            ])
+            st.dataframe(
+                pair_levels,
+                column_config={
+                    "Etapa": st.column_config.TextColumn(width="medium"),
+                    "Condição Z": st.column_config.TextColumn(width="small"),
+                    "Leitura": st.column_config.TextColumn(width="large"),
+                },
+                hide_index=True,
+                use_container_width=True,
+                height=168,
+            )
             st.caption(
-                f"Spread: `{pair_trade['spread_definition']}` · "
-                f"cortes do modelo: entrada |Z| ≥ {pair_trade['entry_zscore']:.1f}, "
-                f"zona de saída |Z| ≤ {pair_trade['exit_zscore']:.1f}, "
-                f"invalidação |Z| ≥ {pair_trade['invalidation_zscore']:.1f} · "
-                f"teste p ≤ {pair_trade['coint_limit']:.2f} · "
+                f"Spread: `{pair_trade['spread_definition']}` · teste p ≤ {pair_trade['coint_limit']:.2f} · "
                 f"{pair_trade['observations']} pregões · preço: {pair_trade['price_mode']}"
             )
             st.caption(
@@ -15009,10 +15037,11 @@ def pagina_watchlist_quant():
         st.caption("O teste procura relação de longo prazo nos preços diários ajustados e corrige os testes múltiplos por FDR. O q-value ≤ 10% é um filtro estatístico; não garante reversão futura.")
         fmt_quant_df(
             payload.get("cointegration", []),
-            ["pair", "block", "direction", "long", "short", "hedge_ratio", "q_value", "zscore", "half_life", "observations", "quote_freshness", "data_source", "setup"],
+            ["pair", "block", "direction", "long", "short", "hedge_ratio", "q_value", "zscore", "spread_levels", "half_life", "observations", "quote_freshness", "data_source", "setup"],
             {
                 "pair": "Par", "block": "Classe", "direction": "Leitura", "long": "Long", "short": "Short",
-                "hedge_ratio": "Beta de ajuste", "q_value": "q-value FDR", "zscore": "Z spread",
+                "hedge_ratio": "Beta de ajuste", "q_value": "q-value FDR", "zscore": "Z atual",
+                "spread_levels": "Níveis em Z",
                 "half_life": "Meia-vida est. (dias)", "observations": "Amostra (pregões)",
                 "quote_freshness": "Frescor das pernas", "data_source": "Fontes atuais", "setup": "Conclusão",
             },
@@ -15044,11 +15073,11 @@ def pagina_watchlist_quant():
         render_result(headline, detail, "warning" if expansion_count else "info")
         fmt_quant_df(
             volatility_rows,
-            ["symbol", "block", "regime", "price", "vol20", "vol252", "vol_ratio", "z20", "history_observations", "quote_freshness", "data_source", "setup"],
+            ["symbol", "block", "regime", "price", "vol20", "vol252", "vol_ratio", "z20", "history_observations", "levels_status", "quote_freshness", "data_source", "setup"],
             {
                 "symbol": "Ativo", "block": "Classe", "regime": "Regime", "price": "Preço atual",
                 "vol20": "Vol. anualizada 20d %", "vol252": "Vol. anualizada 252d %", "vol_ratio": "Razão 20/252",
-                "z20": "Z distância MA20", "history_observations": "Amostra (pregões)",
+                "z20": "Z distância MA20", "history_observations": "Amostra (pregões)", "levels_status": "Níveis operacionais",
                 "quote_freshness": "Frescor", "data_source": "Fonte do preço", "setup": "Interpretação",
             },
             "Sem leituras de compressão/expansão com os dados disponíveis.",

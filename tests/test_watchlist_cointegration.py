@@ -36,6 +36,8 @@ def test_engle_granger_finds_cointegrated_log_price_pair():
     assert pair["q_value"] <= 0.10
     assert pair["observations"] == observations
     assert pair["hedge_ratio"] == pytest.approx(1.25, abs=0.15)
+    assert pair["entry_zscore"] == 1.5
+    assert "alvo e invalidação não definidos" in pair["spread_levels"]
 
 
 def test_cointegration_does_not_compare_across_asset_blocks():
