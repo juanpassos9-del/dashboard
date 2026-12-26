@@ -49,6 +49,7 @@ from execution.fx_intelligence import (
     build_fx_macro_correlation_rows,
     currency_strength_from_pair_returns,
 )
+from execution.oil_intelligence import EIA_SERIES, fetch_oil_fundamentals
 
 
 # ── Configuração da Página ──────────────────────────────────────────────────
@@ -2700,7 +2701,8 @@ def render_terminal_market_brief(global_data=None, rtd_payload=None):
     rtd_payload = rtd_payload if rtd_payload is not None else fetch_app_state_fast("dados_mercado")
     rtd_audit = audit_rtd_payload(rtd_payload)
     flow_data = fetch_app_state_cached("fluxo_estrangeiro_b3")
-    brief = build_terminal_market_brief(global_data, di_regime, rtd_audit, flow_data)
+    oil_data = _cached_oil_fundamentals(_get_secret_value("EIA_API_KEY"))
+    brief = build_terminal_market_brief(global_data, di_regime, rtd_audit, flow_data, oil_fundamentals=oil_data)
 
     st.markdown("#### LEITURA INTEGRADA DO PREGÃO")
     st.markdown(f"**{html.escape(brief['headline'])}**")
@@ -2769,6 +2771,489 @@ def _get_secret_value(*names: str) -> str:
         if value:
             return str(value)
     return ""
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _cached_oil_fundamentals(api_key: str, refresh_nonce: int = 0) -> dict:
+    return fetch_oil_fundamentals(api_key)
+
+
+def _oil_asset_quotes(global_data: dict | None) -> dict[str, dict]:
+    categories = (global_data or {}).get("categories", global_data or {})
+    assets = [
+        row
+        for rows in categories.values() if isinstance(rows, list)
+        for row in rows if isinstance(row, dict)
+    ] if isinstance(categories, dict) else []
+    result = {}
+    for label, aliases in (
+        ("Brent", {"BZ=F", "BRENT", "BRENT OIL", "UKOIL"}),
+        ("WTI", {"CL=F", "WTI", "PETRÓLEO WTI", "USOIL"}),
+    ):
+        normalized_aliases = {alias.upper() for alias in aliases}
+        match = next((
+            row for row in assets
+            if any(str(row.get(field) or "").strip().upper() in normalized_aliases
+                   for field in ("symbol", "ticker", "name", "source_symbol", "display_symbol"))
+        ), None)
+        if match:
+            result[label] = match
+    return result
+
+
+def _render_oil_ais_routes(go):
+    import hashlib
+
+    from execution.oil_ais import load_noaa_accessais_file, tanker_track_segments
+
+    st.markdown("### Rotas AIS ao vivo")
+    st.caption("Coleta automática enquanto esta página estiver aberta: Ormuz, Suez, Malaca e Golfo do México. O recorte cobre 84 graus² e não representa rastreamento global.")
+    _render_open_waters_live_routes()
+
+    st.markdown("### Rotas históricas de petroleiros")
+    st.caption("Mapa interativo com posições AIS observadas. O arquivo NOAA é histórico e não representa rastreamento ao vivo.")
+    st.markdown(
+        "[Abrir NOAA AccessAIS](https://coast.noaa.gov/accessais/) · "
+        "Selecione uma área costeira e período, escolha a classe Tanker e exporte CSV ou ZIP."
+    )
+    uploaded = st.file_uploader(
+        "Importar exportação filtrada do NOAA AccessAIS",
+        type=["csv", "zip"],
+        key="oil_ais_upload",
+        help="O arquivo é processado em memória; limite de 80 MB e 500 mil linhas.",
+    )
+    if uploaded is None:
+        st.info("Envie um CSV/ZIP do NOAA AccessAIS para visualizar as trilhas. Nenhum navio ou posição será inventado.")
+        st.caption("AIS identifica posições e características declaradas da embarcação; não confirma carga, volume transportado nem destino comercial.")
+        return
+
+    raw_bytes = uploaded.getvalue()
+    digest = hashlib.sha256(raw_bytes).hexdigest()
+    if st.session_state.get("oil_ais_upload_digest") != digest:
+        st.session_state.pop("oil_ais_vessels", None)
+        try:
+            points = load_noaa_accessais_file(raw_bytes, uploaded.name)
+        except (ValueError, OSError, pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
+            st.session_state.pop("oil_ais_upload_digest", None)
+            st.session_state.pop("oil_ais_points", None)
+            st.warning(str(exc))
+            return
+        st.session_state["oil_ais_upload_digest"] = digest
+        st.session_state["oil_ais_points"] = points
+
+    points = st.session_state.get("oil_ais_points")
+    if not isinstance(points, pd.DataFrame) or points.empty:
+        st.warning("O arquivo não contém posições válidas identificadas como petroleiro (AIS 80–89). Confira a exportação e o filtro Tanker.")
+        return
+
+    vessel_summary = (
+        points.groupby("mmsi", sort=False)
+        .agg(vessel_name=("vessel_name", "first"), point_count=("timestamp", "size"))
+        .sort_values("point_count", ascending=False)
+    )
+    vessels = [str(value) for value in vessel_summary.index]
+    labels = {
+        mmsi: f"{str(row.vessel_name).strip() or 'Petroleiro'} · {mmsi} ({int(row.point_count):,} pontos)"
+        for mmsi, row in vessel_summary.iterrows()
+    }
+    default_vessels = vessels[:min(6, len(vessels))]
+    selected = st.multiselect(
+        "Embarcações",
+        options=vessels,
+        default=default_vessels,
+        format_func=lambda value: labels.get(str(value), str(value)),
+        key="oil_ais_vessels",
+    )
+    if len(selected) > 12:
+        st.warning("Para manter o mapa responsivo, selecione até 12 embarcações.")
+        selected = selected[:12]
+    st.caption(
+        f"{len(points):,} posições · {len(vessels)} embarcação(ões) · "
+        f"{points['timestamp'].min():%Y-%m-%d %H:%M} a {points['timestamp'].max():%Y-%m-%d %H:%M} UTC · "
+        "horários e trilhas do arquivo histórico"
+    )
+    if not selected:
+        st.info("Selecione ao menos uma embarcação para desenhar as rotas.")
+        return
+
+    tracks = tanker_track_segments(points, selected)
+    palette = ["#27d7c4", "#ff9f43", "#7dd3fc", "#c084fc", "#a3e635", "#fb7185", "#facc15", "#60a5fa", "#2dd4bf", "#e879f9", "#bef264", "#f97316"]
+    fig = go.Figure()
+    latest_lat, latest_lon, latest_text, latest_custom = [], [], [], []
+    for vessel_index, track in enumerate(tracks):
+        color = palette[vessel_index % len(palette)]
+        for segment_index, segment in enumerate(track["segments"]):
+            if len(segment) > 1200:
+                indices = [round(i * (len(segment) - 1) / 1199) for i in range(1200)]
+                segment = [segment[index] for index in indices]
+            custom = [
+                [point["timestamp"].strftime("%Y-%m-%d %H:%M:%S UTC"), point["sog"], point["cog"]]
+                for point in segment
+            ]
+            fig.add_trace(go.Scattergeo(
+                lat=[point["latitude"] for point in segment],
+                lon=[point["longitude"] for point in segment],
+                customdata=custom,
+                mode="lines",
+                name=track["name"],
+                legendgroup=track["mmsi"],
+                showlegend=segment_index == 0,
+                line={"color": color, "width": 2.2},
+                hovertemplate=(
+                    f"{track['name']} · MMSI {track['mmsi']}<br>"
+                    "%{customdata[0]}<br>Lat %{lat:.4f} · Lon %{lon:.4f}<br>"
+                    "Velocidade %{customdata[1]} kn · Rumo %{customdata[2]}°<extra></extra>"
+                ),
+            ))
+        vessel_points = points[points["mmsi"] == track["mmsi"]]
+        if vessel_points.empty:
+            continue
+        last = vessel_points.sort_values("timestamp").iloc[-1]
+        latest_lat.append(float(last["latitude"]))
+        latest_lon.append(float(last["longitude"]))
+        latest_text.append(track["name"])
+        latest_custom.append([
+            track["mmsi"], last["timestamp"].strftime("%Y-%m-%d %H:%M:%S UTC"),
+            "—" if pd.isna(last["sog"]) else f"{float(last['sog']):.1f} kn",
+            "—" if pd.isna(last["cog"]) else f"{float(last['cog']):.0f}°",
+        ])
+
+    if latest_lat:
+        fig.add_trace(go.Scattergeo(
+            lat=latest_lat, lon=latest_lon, text=latest_text, customdata=latest_custom,
+            mode="markers+text", textposition="top right", name="Último ponto no arquivo",
+            marker={"size": 8, "symbol": "diamond", "color": "#f8fafc", "line": {"color": "#111827", "width": 1}},
+            hovertemplate=(
+                "%{text} · MMSI %{customdata[0]}<br>Último ponto do arquivo: %{customdata[1]}<br>"
+                "Velocidade %{customdata[2]} · Rumo %{customdata[3]}<br>"
+                "Lat %{lat:.4f} · Lon %{lon:.4f}<extra></extra>"
+            ),
+        ))
+    fig.update_layout(
+        template="plotly_dark", height=570, margin={"l": 0, "r": 0, "t": 20, "b": 0},
+        legend={"orientation": "h", "y": 1.02, "x": 0},
+        geo={
+            "projection": {"type": "natural earth"}, "fitbounds": "locations",
+            "showland": True, "landcolor": "#18212b", "showocean": True,
+            "oceancolor": "#091725", "showcoastlines": True,
+            "coastlinecolor": "#7b8794", "showcountries": True,
+            "countrycolor": "#334155", "bgcolor": "#0b1118",
+        },
+    )
+    st.plotly_chart(fig, use_container_width=True, config={"displaylogo": False, "responsive": True}, key="oil_ais_route_map")
+    st.caption("O losango marca apenas o último registro disponível no arquivo, não a posição atual. Lacunas superiores a 30 minutos ou 1 milha náutica são separadas para não sugerir continuidade sem observação.")
+
+
+@st.fragment(run_every=5)
+def _render_open_waters_live_routes():
+    import plotly.graph_objects as go
+
+    try:
+        import pydeck as pdk
+    except ImportError:
+        pdk = None
+
+    from execution.open_waters_ais import (
+        OPEN_WATERS_REGIONS,
+        OPEN_WATERS_SOURCE_CREDITS,
+        build_open_waters_3d_payload,
+        build_open_waters_odbl_export,
+        get_open_waters_collector,
+        open_waters_source_policy,
+        tanker_tracks_from_points,
+    )
+
+    collector = get_open_waters_collector()
+    collector.activate()
+    points, status = collector.snapshot()
+    region_col, view_col, center_col = st.columns([2.1, 1.2, 0.8])
+    with region_col:
+        region_name = st.selectbox("Corredor marítimo", list(OPEN_WATERS_REGIONS), key="oil_open_waters_region")
+    with view_col:
+        view_options = ["3D", "2D"] if pdk is not None else ["2D"]
+        if pdk is None:
+            st.caption("PyDeck indisponível; usando mapa 2D.")
+        view_mode = st.radio("Visualização", view_options, horizontal=True, key="oil_open_waters_view")
+    with center_col:
+        st.write("")
+        if st.button("Recentrar", key="oil_open_waters_recenter"):
+            st.session_state["oil_open_waters_recenter_nonce"] = int(
+                st.session_state.get("oil_open_waters_recenter_nonce", 0)
+            ) + 1
+
+    status_label = {
+        "connecting": "conectando", "connected": "recebendo", "reconnecting": "reconectando", "idle": "aguardando",
+    }.get(status.get("state"), "indisponível")
+    if status.get("state") == "reconnecting":
+        st.warning(f"Stream AIS {status_label}. A conexão tentará se recuperar automaticamente ({status.get('last_error') or 'sem detalhe'}).")
+    if not points.empty:
+        south, west, north, east = OPEN_WATERS_REGIONS[region_name]
+        points = points[
+            points["latitude"].between(south, north)
+            & points["longitude"].between(west, east)
+        ].copy()
+    if points.empty:
+        st.info(f"Stream Open Waters {status_label}. Aguardando posições verificadas de petroleiros em {region_name}.")
+        return
+
+    if view_mode == "3D":
+        map_data = build_open_waters_3d_payload(points, limit=12)
+        layers = []
+        if map_data["routes"]:
+            layers.append(pdk.Layer(
+                "PathLayer", map_data["routes"], id="oil-ais-routes-3d",
+                get_path="path", get_color="color", get_width=5,
+                width_units="pixels", width_min_pixels=2, width_max_pixels=5,
+                pickable=True, auto_highlight=True,
+            ))
+        hulls = [vessel for vessel in map_data["vessels"] if "polygon" in vessel]
+        if hulls:
+            layers.append(pdk.Layer(
+                "PolygonLayer", hulls, id="oil-ais-vessels-3d",
+                get_polygon="polygon", get_fill_color="color", get_line_color=[235, 247, 255, 235],
+                get_line_width=1, line_width_min_pixels=1, extruded=True,
+                get_elevation=850, elevation_scale=1, wireframe=False,
+                pickable=True, auto_highlight=True,
+            ))
+            layers.append(pdk.Layer(
+                "TextLayer", hulls, id="oil-ais-heading-3d",
+                get_position="position", get_text="heading_marker",
+                get_angle="heading_angle", get_size=22, size_units="pixels",
+                get_color=[245, 250, 255, 255],
+                get_text_anchor="middle", get_alignment_baseline="center",
+                pickable=True,
+            ))
+        unoriented_vessels = [vessel for vessel in map_data["vessels"] if "polygon" not in vessel]
+        if unoriented_vessels:
+            layers.append(pdk.Layer(
+                "ScatterplotLayer", unoriented_vessels, id="oil-ais-position-points",
+                get_position="position", get_radius=220, radius_units="meters",
+                radius_min_pixels=3, radius_max_pixels=7,
+                get_fill_color=[245, 250, 255, 230], get_line_color=[9, 20, 32, 255],
+                stroked=True, line_width_min_pixels=1, pickable=True,
+            ))
+
+        south, west, north, east = OPEN_WATERS_REGIONS[region_name]
+        view = pdk.ViewState(
+            latitude=(south + north) / 2,
+            longitude=(west + east) / 2,
+            zoom=8.2 if region_name == "Canal de Suez" else 7.9,
+            pitch=56,
+            bearing=-24,
+        )
+        deck = pdk.Deck(
+            layers=layers,
+            initial_view_state=view,
+            map_provider="maplibre",
+            map_style="https://tiles.openfreemap.org/styles/dark",
+            tooltip={
+                "html": (
+                    "<b>{name}</b><br/>MMSI {mmsi}<br/>Último sinal: {timestamp}<br/>"
+                    "Velocidade: {sog} kn<br/>Rumo: {cog}°<br/>Fonte AIS: {source}"
+                ),
+                "style": {"backgroundColor": "#101923", "color": "#f3f7fb", "fontSize": "12px"},
+            },
+        )
+        recenter_nonce = int(st.session_state.get("oil_open_waters_recenter_nonce", 0))
+        st.pydeck_chart(
+            deck, use_container_width=True, height=650,
+            key=f"oil_open_waters_live_map_3d_{recenter_nonce}",
+        )
+        if not map_data["routes"]:
+            st.caption("As trilhas aparecem depois de receber mais de uma posição para a mesma embarcação. Os cascos indicam apenas posições observadas.")
+        st.caption("Cascos ampliados e setas orientadas pelo rumo AIS, sem escala náutica. Arraste para navegar; use o botão direito/gesto de rotação para mudar a câmera.")
+        st.caption("Mapa-base: OpenFreeMap · OpenMapTiles · OpenStreetMap")
+    else:
+        tracks = tanker_tracks_from_points(points, limit=12)
+        colors = ["#27d7c4", "#ff9f43", "#7dd3fc", "#c084fc", "#a3e635", "#fb7185", "#facc15", "#60a5fa", "#2dd4bf", "#e879f9", "#bef264", "#f97316"]
+        fig = go.Figure()
+        latest_lat, latest_lon, latest_text, latest_custom = [], [], [], []
+        for index, track in enumerate(tracks):
+            color = colors[index % len(colors)]
+            for segment_index, segment in enumerate(track["segments"]):
+                if len(segment) > 900:
+                    indices = [round(i * (len(segment) - 1) / 899) for i in range(900)]
+                    segment = [segment[item] for item in indices]
+                fig.add_trace(go.Scattergeo(
+                    lat=[point["latitude"] for point in segment],
+                    lon=[point["longitude"] for point in segment],
+                    mode="lines", name=track["name"], legendgroup=track["mmsi"],
+                    showlegend=segment_index == 0, line={"color": color, "width": 2.2},
+                    customdata=[[point["timestamp"].strftime("%H:%M:%S UTC"), point["sog"], point["cog"]] for point in segment],
+                    hovertemplate=(f"{track['name']} · MMSI {track['mmsi']}<br>%{{customdata[0]}}<br>"
+                                   "Lat %{lat:.4f} · Lon %{lon:.4f}<br>Velocidade %{customdata[1]} kn · Rumo %{customdata[2]}°<extra></extra>"),
+                ))
+            latest = points[points["mmsi"] == track["mmsi"]].sort_values("timestamp").iloc[-1]
+            latest_lat.append(float(latest["latitude"]))
+            latest_lon.append(float(latest["longitude"]))
+            latest_text.append(track["name"])
+            age_seconds = max(0, int((pd.Timestamp.now(tz="UTC") - latest["timestamp"]).total_seconds()))
+            latest_custom.append([track["mmsi"], latest["timestamp"].strftime("%Y-%m-%d %H:%M:%S UTC"), age_seconds, latest.get("source", "Open Waters AIS")])
+        fig.add_trace(go.Scattergeo(
+            lat=latest_lat, lon=latest_lon, text=latest_text, customdata=latest_custom,
+            mode="markers+text", textposition="top right", name="Última posição recebida",
+            marker={"size": 8, "symbol": "diamond", "color": "#f8fafc", "line": {"color": "#111827", "width": 1}},
+            hovertemplate=("%{text} · MMSI %{customdata[0]}<br>Último sinal: %{customdata[1]}<br>"
+                           "Idade do sinal: %{customdata[2]} s<br>Fonte: %{customdata[3]}<br>Lat %{lat:.4f} · Lon %{lon:.4f}<extra></extra>"),
+        ))
+        fig.update_layout(
+            template="plotly_dark", height=570, margin={"l": 0, "r": 0, "t": 20, "b": 0},
+            legend={"orientation": "h", "y": 1.02, "x": 0},
+            geo={"projection": {"type": "natural earth"}, "fitbounds": "locations",
+                 "showland": True, "landcolor": "#18212b", "showocean": True,
+                 "oceancolor": "#091725", "showcoastlines": True,
+                 "coastlinecolor": "#7b8794", "showcountries": True,
+                 "countrycolor": "#334155", "bgcolor": "#0b1118"},
+        )
+        st.plotly_chart(fig, use_container_width=True, config={"displaylogo": False, "responsive": True}, key="oil_open_waters_live_map_2d")
+    st.caption(
+        f"{region_name} · Open Waters AIS · status {status_label} · {len(points):,} posições · "
+        f"último sinal {points['timestamp'].max():%Y-%m-%d %H:%M:%S UTC} · "
+        "trilhas mantidas em memória por até 6 horas enquanto há visualização ativa."
+    )
+    source_policies = sorted({open_waters_source_policy(value) for value in points["source"] if open_waters_source_policy(value)})
+    credits = " · ".join(OPEN_WATERS_SOURCE_CREDITS[value] for value in source_policies)
+    st.caption("Créditos da visualização: " + credits + " · source original aparece no hover.")
+    volunteer_count = int(points["source"].map(open_waters_source_policy).eq("volunteer_odbl").sum())
+    if volunteer_count:
+        export_bytes = build_open_waters_odbl_export(points)
+        st.download_button(
+            "Baixar amostra voluntária (ODbL)",
+            data=export_bytes,
+            file_name="open-waters-volunteer-ais.zip",
+            mime="application/zip",
+            key="oil_open_waters_odbl_export",
+        )
+    st.markdown("[Fontes e licenças AIS](https://openwaters.io/ais/faq/license/) · [Termos Open Waters](https://openwaters.io/terms/)")
+    st.caption("Uso anônimo gratuito somente não comercial. Dados podem atrasar ou faltar; AIS não confirma carga/volume nem serve para navegação.")
+
+
+def pagina_petroleo():
+    import plotly.graph_objects as go
+
+    st.markdown("## 🛢️ Petróleo")
+    st.caption("Preço de mercado do dashboard + balanço semanal oficial dos EUA. Fundamentos são contexto, não previsão nem sinal de compra/venda.")
+
+    market_data = get_global_markets_data()
+    quotes = _oil_asset_quotes(market_data)
+    quote_cols = st.columns(2)
+    for col, label in zip(quote_cols, ("Brent", "WTI")):
+        quote = quotes.get(label)
+        if not quote:
+            col.metric(f"Petróleo {label}", "Sem cotação")
+            continue
+        price = quote.get("price", quote.get("last"))
+        change = quote.get("change")
+        price_text = _fmt_br_money(price) if price is not None else "---"
+        change_text = f"{float(change):+.2f}%" if isinstance(change, (int, float)) else None
+        col.metric(f"Petróleo {label}", price_text, change_text)
+        source = quote.get("source") or "fonte do snapshot global"
+        quote_kind = "WebSocket" if quote.get("is_realtime") else "snapshot/fallback"
+        col.caption(f"{quote_kind} · {source} · {quote.get('source_timestamp') or 'horário não informado'}")
+
+    api_key = _get_secret_value("EIA_API_KEY")
+    if "oil_refresh_nonce" not in st.session_state:
+        st.session_state["oil_refresh_nonce"] = 0
+    refresh_col, source_col = st.columns([1, 3])
+    with refresh_col:
+        if st.button("↻ Atualizar fundamentos", key="oil_refresh"):
+            st.session_state["oil_refresh_nonce"] += 1
+    with source_col:
+        st.caption("Balanço semanal EIA · cache de até 1 hora · preço de Brent/WTI vem da camada global já integrada")
+
+    if not api_key:
+        st.warning("Os preços Brent/WTI continuam disponíveis acima. Para estoques, produção e demanda implícita, configure `EIA_API_KEY` com a chave gratuita da EIA.")
+        st.markdown("[Solicitar chave gratuita da EIA](https://www.eia.gov/opendata/register.php) · [WPSR e cronograma oficial](https://www.eia.gov/petroleum/supply/weekly/)")
+        fundamentals = {"status": "missing_key", "series": {}, "pressure": {"available": False}}
+    else:
+        with st.spinner("Lendo fundamentos semanais da EIA…"):
+            fundamentals = _cached_oil_fundamentals(api_key, int(st.session_state["oil_refresh_nonce"]))
+
+    pressure = fundamentals.get("pressure") or {}
+    if pressure.get("available"):
+        score = pressure.get("score")
+        st.markdown(f"### {html.escape(str(pressure.get('regime') or 'Fundamentos mistos'))}")
+        if score is not None:
+            st.progress(min(1.0, max(0.0, (float(score) + 100.0) / 200.0)), text=f"Pressão fundamental: {float(score):+.0f} / 100 · positivo = balanço relativamente mais apertado")
+        st.caption("Índice heurístico transparente, não é probabilidade nem recomendação. Não substitui confirmação de preço.")
+        if pressure.get("components"):
+            st.dataframe(pd.DataFrame(pressure["components"]), use_container_width=True, hide_index=True)
+    elif fundamentals.get("status") not in {"missing_key", "ok"}:
+        st.warning("A EIA não entregou cobertura suficiente nesta consulta. Nenhum valor foi estimado ou preenchido.")
+
+    series_rows = fundamentals.get("series") or {}
+    main_metrics = ["crude_stocks", "gasoline_stocks", "distillate_stocks", "spr_stocks"]
+    metric_cols = st.columns(4)
+    for col, key in zip(metric_cols, main_metrics):
+        definition = EIA_SERIES[key]
+        metric = (pressure.get("metrics") or {}).get(key) or {}
+        if metric.get("available"):
+            latest = float(metric["latest"])
+            weekly_change = metric.get("weekly_change")
+            col.metric(definition[2], f"{latest:,.0f} mil bbl", f"{weekly_change:+,.0f} mil bbl vs semana anterior" if weekly_change is not None else None)
+            col.caption(f"Semana de {metric.get('latest_period')} · EIA {definition[1]}")
+        else:
+            col.metric(definition[2], "Sem dado")
+
+    if series_rows:
+        stock_fig = go.Figure()
+        for key in ("crude_stocks", "gasoline_stocks", "distillate_stocks"):
+            rows = series_rows.get(key) or []
+            if rows:
+                stock_fig.add_trace(go.Scatter(
+                    x=[row["period"] for row in reversed(rows)],
+                    y=[row["value"] for row in reversed(rows)],
+                    name=EIA_SERIES[key][2],
+                    mode="lines",
+                ))
+        stock_fig.update_layout(
+            title="Estoques semanais · mil barris", template="plotly_dark", height=360,
+            margin=dict(l=20, r=20, t=45, b=20), legend=dict(orientation="h", y=1.08),
+            xaxis_title=None, yaxis_title="Mil barris",
+        )
+        st.plotly_chart(stock_fig, use_container_width=True, config={"displaylogo": False, "responsive": True})
+
+        flow_keys = ("crude_production", "crude_imports", "crude_exports", "product_supplied")
+        flow_fig = go.Figure()
+        for key in flow_keys:
+            rows = series_rows.get(key) or []
+            if rows:
+                flow_fig.add_trace(go.Scatter(
+                    x=[row["period"] for row in reversed(rows)],
+                    y=[row["value"] for row in reversed(rows)],
+                    name=EIA_SERIES[key][2],
+                    mode="lines",
+                ))
+        if flow_fig.data:
+            flow_fig.update_layout(
+                title="Oferta, comércio e proxy de demanda · mil barris/dia", template="plotly_dark", height=360,
+                margin=dict(l=20, r=20, t=45, b=20), legend=dict(orientation="h", y=1.08),
+                xaxis_title=None, yaxis_title="Mil barris/dia",
+            )
+            st.plotly_chart(flow_fig, use_container_width=True, config={"displaylogo": False, "responsive": True})
+
+        table_rows = []
+        metrics = pressure.get("metrics") or {}
+        for key, definition in EIA_SERIES.items():
+            metric = metrics.get(key) or {}
+            if not metric.get("available"):
+                continue
+            table_rows.append({
+                "Indicador": definition[2], "Último": metric.get("latest"), "Unidade": definition[3],
+                "Semana": metric.get("latest_period"), "Variação semanal": metric.get("weekly_change"),
+                "Desvio sazonal (%)": metric.get("seasonal_deviation_pct"), "Série EIA": definition[1],
+            })
+        if table_rows:
+            with st.expander("Séries, período e detalhes de cálculo", expanded=False):
+                st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
+                st.caption(f"Fonte: {fundamentals.get('source')} · coleta {fundamentals.get('fetched_at') or 'não informada'} · {fundamentals.get('quality_note', '')}")
+    elif api_key and fundamentals.get("status") == "error":
+        st.error("Não foi possível ler a API da EIA agora. Verifique a chave e tente novamente.")
+        with st.expander("Diagnóstico da fonte"):
+            st.write(fundamentals.get("failures", []))
+
+    _render_oil_ais_routes(go)
+    st.caption("A agenda do WPSR é semanal, normalmente quarta-feira às 10h30 ET, com ajustes em feriados. A API EIA pode publicar os dados até duas horas após o relatório; não é cotação em tempo real.")
 
 
 def _fmt_br_money(value) -> str:
@@ -18835,7 +19320,7 @@ with st.sidebar:
         _clear_auth_session()
         _auth_rerun()
     st.markdown("### 🧭 Navegação")
-    all_pages = ["📊 Resumo", "📉 Terminal de Trading", "🇧🇷 Terminal B3", "Gama", "🌎 Terminal Global", "FX COMMAND CENTER", "MONITOR MACRO", "🇧🇷 MONITOR BR", "RENDAFIXABR", "Crypto Terminal", "CRIPTODASH", "📺 Terminal Bloomberg", "📰 Market Report", "Market Moving", "WATCHLIST", "WATCHLIST QUANT", "Volatilidade", "📊 Gráficos Avançados", "⚖️ Painel de Correlação", "🛡️ Gestão de Risco", "⚙️ Painel de Controle"]
+    all_pages = ["📊 Resumo", "📉 Terminal de Trading", "🇧🇷 Terminal B3", "Gama", "🌎 Terminal Global", "FX COMMAND CENTER", "MONITOR MACRO", "🛢️ Petróleo", "🇧🇷 MONITOR BR", "RENDAFIXABR", "Crypto Terminal", "CRIPTODASH", "📺 Terminal Bloomberg", "📰 Market Report", "Market Moving", "WATCHLIST", "WATCHLIST QUANT", "Volatilidade", "📊 Gráficos Avançados", "⚖️ Painel de Correlação", "🛡️ Gestão de Risco", "⚙️ Painel de Controle"]
     allowed_pages = pages_for_user(_auth_user_email(auth_user), all_pages)
     default_page = "📊 Resumo" if "📊 Resumo" in allowed_pages else "🌎 Terminal Global" if "🌎 Terminal Global" in allowed_pages else allowed_pages[0]
     nav_key = "main_page_navigation"
@@ -18849,7 +19334,7 @@ with st.sidebar:
             "FX COMMAND CENTER", "Crypto Terminal", "CRIPTODASH", "📺 Terminal Bloomberg",
         ],
         "MACRO": [
-            "MONITOR MACRO", "🇧🇷 MONITOR BR", "RENDAFIXABR",
+            "MONITOR MACRO", "🛢️ Petróleo", "🇧🇷 MONITOR BR", "RENDAFIXABR",
             "📰 Market Report", "Market Moving",
         ],
         "ANÁLISE": [
@@ -18940,6 +19425,8 @@ elif page == "FX COMMAND CENTER":
     render_fx_command_center()
 elif page == "MONITOR MACRO":
     pagina_monitor_macro()
+elif page == "🛢️ Petróleo":
+    pagina_petroleo()
 elif page == "🇧🇷 MONITOR BR":
     pagina_monitor_br()
 elif page == "RENDAFIXABR":

@@ -8,6 +8,7 @@ ALL_PAGES = [
     "🌎 Terminal Global",
     "FX COMMAND CENTER",
     "MONITOR MACRO",
+    "🛢️ Petróleo",
     "🇧🇷 MONITOR BR",
     "RENDAFIXABR",
     "Crypto Terminal",

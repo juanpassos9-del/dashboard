@@ -172,6 +172,7 @@ def build_terminal_market_brief(
     rtd_audit: dict[str, Any] | None,
     flow_data: dict[str, Any] | None,
     now: datetime | None = None,
+    oil_fundamentals: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Summarize only supplied observations; this is context, never a trade signal."""
     categories = (global_data or {}).get("categories", global_data or {})
@@ -268,6 +269,15 @@ def build_terminal_market_brief(
         if change is not None:
             quality = assess_market_quote(item, now, snapshot_age)
             evidence.append(f"{label}: {change:+.2f}% no snapshot ({quality['state']}, {format_age(quality['age_seconds'])}), base {item.get('change_basis') or 'fonte não especificada'}.")
+
+    oil_pressure = (oil_fundamentals or {}).get("pressure") or {}
+    if oil_pressure.get("available"):
+        score = _finite_number(oil_pressure.get("score"))
+        label = str(oil_pressure.get("regime") or "fundamentos mistos")
+        period = str((oil_fundamentals or {}).get("latest_period") or "período não informado")
+        score_text = f" ({score:+.0f}/100)" if score is not None else ""
+        evidence.append(f"Fundamentos do petróleo/EIA: {label}{score_text}; última referência semanal {period}.")
+        quality_notes.append("Fundamentos do petróleo são semanais; entram como contexto e não confirmam o movimento intradiário do preço.")
 
     flow_record = None
     records = (flow_data or {}).get("records") or []
