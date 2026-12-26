@@ -14,6 +14,12 @@ import requests
 
 EIA_WPSR_BULK_URL = "https://ir.eia.gov/wpsr/psw02.2.xlsx"
 EIA_WPSR_SOURCE = "EIA Weekly Petroleum Status Report · arquivo XLSX oficial"
+HORMUZ_REFERENCE = {
+    "flow_million_bpd": 20.9,
+    "period": "1H 2025",
+    "global_consumption_pct": 20.0,
+    "source_url": "https://www.eia.gov/international/content/analysis/special_topics/World_Oil_Transit_Chokepoints/",
+}
 
 
 @dataclass(frozen=True)
@@ -233,6 +239,177 @@ def build_supply_pressure(series_rows: dict[str, list[dict[str, Any]]]) -> dict[
     else:
         regime = "Fundamentos mistos / neutros"
     return {"available": ready, "score": score, "regime": regime, "components": components, "metrics": metrics}
+
+
+def build_oil_market_quant(
+    fundamentals: dict[str, Any] | None,
+    hormuz_context: dict[str, Any] | None = None,
+    price_context: dict[str, dict[str, Any]] | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Create an explainable weekly oil-balance bias; AIS is a separate risk overlay."""
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    series_rows = (fundamentals or {}).get("series") or {}
+    metrics = {key: _series_metrics(series_rows.get(key) or []) for key in EIA_SERIES}
+    components: list[dict[str, Any]] = []
+
+    def add_component(key: str, label: str, signal: float | None, scale: float, weight: float, basis: str) -> None:
+        signal = _finite_number(signal)
+        if signal is None or scale <= 0:
+            return
+        points = max(-weight, min(weight, (signal / scale) * weight))
+        components.append({
+            "key": key,
+            "driver": label,
+            "points": round(points, 1),
+            "weight": weight,
+            "basis": basis,
+            "direction": "altista" if points > 0.5 else "baixista" if points < -0.5 else "neutra",
+        })
+
+    for key, label, weight in (
+        ("crude_stocks", "Estoques de petróleo bruto vs sazonal", 25.0),
+        ("gasoline_stocks", "Estoques de gasolina vs sazonal", 8.0),
+        ("distillate_stocks", "Estoques de destilados vs sazonal", 7.0),
+    ):
+        z_score = metrics[key].get("seasonal_z")
+        if z_score is not None:
+            add_component(key, label, -float(z_score), 2.5, weight, f"z sazonal {float(z_score):+.2f}")
+
+    crude = sorted(
+        [(date.fromisoformat(row["period"]), float(row["value"])) for row in series_rows.get("crude_stocks", [])
+         if row.get("period") and _finite_number(row.get("value")) is not None],
+        key=lambda item: item[0],
+    )
+    if len(crude) >= 14:
+        current_change = crude[-1][1] - crude[-2][1]
+        historical_changes = [current - previous for (_, previous), (_, current) in zip(crude[:-1], crude[1:])][-53:-1]
+        if len(historical_changes) >= 12:
+            change_std = statistics.stdev(historical_changes)
+            if change_std > 0:
+                change_z = current_change / change_std
+                add_component(
+                    "crude_weekly_change", "Variação semanal dos estoques de petróleo", -change_z, 2.5, 15.0,
+                    f"{current_change:+,.0f} mil barris; z {change_z:+.2f}",
+                )
+
+    production_rows = series_rows.get("crude_production") or []
+    production_baseline = _mean_recent(production_rows[1:], 13)
+    production_latest = metrics["crude_production"].get("latest")
+    if production_latest is not None and production_baseline not in (None, 0):
+        deviation_pct = (float(production_latest) / production_baseline - 1.0) * 100.0
+        add_component(
+            "crude_production", "Produção de petróleo vs média de 13 semanas", -deviation_pct, 8.0, 15.0,
+            f"{deviation_pct:+.2f}% vs média",
+        )
+
+    imports_by_period = {row["period"]: _finite_number(row.get("value")) for row in series_rows.get("crude_imports", []) if row.get("period")}
+    exports_by_period = {row["period"]: _finite_number(row.get("value")) for row in series_rows.get("crude_exports", []) if row.get("period")}
+    net_trade = sorted(
+        [(period, imports_by_period[period] - exports_by_period[period])
+         for period in imports_by_period.keys() & exports_by_period.keys()
+         if imports_by_period[period] is not None and exports_by_period[period] is not None],
+        reverse=True,
+    )
+    if len(net_trade) >= 14:
+        baseline_net = statistics.mean(value for _, value in net_trade[1:14])
+        current_net = net_trade[0][1]
+        denominator = max(abs(baseline_net), 1.0)
+        deviation_pct = ((current_net - baseline_net) / denominator) * 100.0
+        add_component(
+            "net_crude_imports", "Importação líquida de petróleo", -deviation_pct, 25.0, 10.0,
+            f"{deviation_pct:+.2f}% vs média anterior de 13 semanas",
+        )
+
+    demand_rows = series_rows.get("product_supplied") or []
+    demand_baseline = _mean_recent(demand_rows[1:], 4)
+    demand_latest = metrics["product_supplied"].get("latest")
+    if demand_latest is not None and demand_baseline not in (None, 0):
+        deviation_pct = (float(demand_latest) / demand_baseline - 1.0) * 100.0
+        add_component(
+            "product_supplied", "Produtos fornecidos · proxy de demanda", deviation_pct, 8.0, 15.0,
+            f"{deviation_pct:+.2f}% vs média anterior de 4 semanas",
+        )
+
+    refinery_rows = series_rows.get("refinery_utilization") or []
+    refinery_baseline = _mean_recent(refinery_rows[1:], 13)
+    refinery_latest = metrics["refinery_utilization"].get("latest")
+    if refinery_latest is not None and refinery_baseline is not None:
+        change_pp = float(refinery_latest) - refinery_baseline
+        add_component(
+            "refinery_utilization", "Utilização das refinarias", change_pp, 5.0, 5.0,
+            f"{change_pp:+.2f} p.p. vs média anterior de 13 semanas",
+        )
+
+    available_weight = sum(item["weight"] for item in components)
+    raw_score = sum(item["points"] for item in components)
+    score = round(max(-100.0, min(100.0, raw_score / available_weight * 100.0)), 1) if available_weight else None
+    latest_periods = [row[0]["period"] for row in series_rows.values() if row]
+    latest_period = (fundamentals or {}).get("latest_period") or (max(latest_periods) if latest_periods else None)
+    age_days = None
+    if latest_period:
+        try:
+            age_days = max(0, (now.date() - date.fromisoformat(str(latest_period)[:10])).days)
+        except ValueError:
+            age_days = None
+    freshness = "unknown" if age_days is None else "fresh" if age_days <= 10 else "aging" if age_days <= 17 else "stale"
+    freshness_factor = {"fresh": 1.0, "aging": 0.7, "stale": 0.25, "unknown": 0.4}[freshness]
+    coverage = round(available_weight)
+    confidence = round(coverage * freshness_factor)
+    available = len(components) >= 3 and available_weight >= 40.0 and freshness != "stale"
+    if not available:
+        label = "Dados insuficientes" if freshness != "stale" else "Dados EIA desatualizados"
+        direction = "unknown"
+    elif score >= 20:
+        label, direction = "Viés fundamental altista", "bullish"
+    elif score <= -20:
+        label, direction = "Viés fundamental baixista", "bearish"
+    else:
+        label, direction = "Balanço misto / neutro", "neutral"
+
+    price_rows = [
+        item for item in (price_context or {}).values()
+        if isinstance(item, dict) and item.get("fresh") is True and _finite_number(item.get("change_pct")) is not None
+    ]
+    price_confirmation = "Sem cotação fresca para confirmação"
+    if price_rows:
+        average_change = statistics.mean(float(item["change_pct"]) for item in price_rows)
+        if direction == "bullish" and average_change >= 0.15:
+            price_confirmation = f"Preço confirma o viés · variação média {average_change:+.2f}%"
+        elif direction == "bearish" and average_change <= -0.15:
+            price_confirmation = f"Preço confirma o viés · variação média {average_change:+.2f}%"
+        elif direction == "bullish" and average_change <= -0.15:
+            price_confirmation = f"Divergência: preço cai {average_change:.2f}% contra o viés fundamental"
+        elif direction == "bearish" and average_change >= 0.15:
+            price_confirmation = f"Divergência: preço sobe {average_change:+.2f}% contra o viés fundamental"
+        else:
+            price_confirmation = f"Preço sem confirmação clara · variação média {average_change:+.2f}%"
+
+    hormuz = {
+        "reference": HORMUZ_REFERENCE,
+        "context": "AIS é uma amostra de posições; não mede carga, barris transportados ou fechamento do estreito.",
+        "included_in_directional_score": False,
+    }
+    if hormuz_context:
+        hormuz.update(hormuz_context)
+    return {
+        "available": available,
+        "score": score,
+        "label": label,
+        "direction": direction,
+        "coverage_pct": coverage,
+        "confidence_score": confidence,
+        "confidence_label": "cobertura × atualidade (não é probabilidade)",
+        "latest_period": latest_period,
+        "age_days": age_days,
+        "freshness": freshness,
+        "components": sorted(components, key=lambda item: abs(item["points"]), reverse=True),
+        "price_confirmation": price_confirmation,
+        "hormuz": hormuz,
+        "method_note": "Score semanal heurístico, normalizado para -100 a +100. Não é previsão nem sinal operacional. AIS de Ormuz é contexto separado e não altera o score.",
+    }
 
 
 def fetch_oil_fundamentals(history_length: int = 520) -> dict[str, Any]:

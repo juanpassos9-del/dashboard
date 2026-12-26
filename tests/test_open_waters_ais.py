@@ -12,6 +12,7 @@ from execution.open_waters_ais import (
     build_open_waters_odbl_export,
     normalize_open_waters_snapshot,
     open_waters_source_policy,
+    summarize_corridor_activity,
     tanker_tracks_from_points,
 )
 
@@ -41,6 +42,25 @@ def test_snapshot_normalizer_filters_to_valid_tanker_positions():
     assert points.iloc[0]["vessel_name"] == "TANKER"
     assert points.iloc[0]["source"] == "udp:test-station"
     assert points.iloc[0]["timestamp"].isoformat() == "2026-12-26T14:00:00+00:00"
+
+
+def test_corridor_summary_counts_only_recent_observed_positions_in_selected_region():
+    now = pd.Timestamp("2026-12-26T18:00:00Z")
+    points = pd.DataFrame([
+        {"mmsi": "1", "timestamp": now - pd.Timedelta(minutes=3), "latitude": 26.0, "longitude": 55.0, "source": "udp:a"},
+        {"mmsi": "1", "timestamp": now - pd.Timedelta(minutes=2), "latitude": 26.1, "longitude": 55.1, "source": "udp:a"},
+        {"mmsi": "2", "timestamp": now - pd.Timedelta(minutes=1), "latitude": 26.2, "longitude": 55.2, "source": "aishub"},
+        {"mmsi": "3", "timestamp": now - pd.Timedelta(hours=1), "latitude": 26.0, "longitude": 55.0, "source": "udp:b"},
+        {"mmsi": "4", "timestamp": now - pd.Timedelta(minutes=1), "latitude": 10.0, "longitude": 55.0, "source": "udp:c"},
+    ])
+
+    summary = summarize_corridor_activity(points, {"state": "connected"}, "Estreito de Ormuz", now=now)
+
+    assert summary["recent_tanker_count"] == 2
+    assert summary["recent_position_count"] == 3
+    assert summary["source_count"] == 2
+    assert summary["observed"] is True
+    assert "throughput" not in summary
 
 
 def test_stream_collector_uses_static_type_then_records_tanker_positions_only():

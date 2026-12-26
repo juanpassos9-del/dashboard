@@ -371,6 +371,56 @@ def tanker_tracks_from_points(points: pd.DataFrame, limit: int = 12) -> list[dic
     return tanker_track_segments(points, selected)
 
 
+def summarize_corridor_activity(
+    points: pd.DataFrame,
+    status: dict[str, Any] | None,
+    region_name: str,
+    now: pd.Timestamp | None = None,
+    window_minutes: int = 15,
+) -> dict[str, Any]:
+    """Summarize observed AIS coverage without inferring cargo or throughput."""
+    state = str((status or {}).get("state") or "unknown")
+    result = {
+        "region": region_name,
+        "collector_state": state,
+        "window_minutes": int(window_minutes),
+        "recent_tanker_count": 0,
+        "recent_position_count": 0,
+        "source_count": 0,
+        "latest_age_seconds": None,
+        "observed": False,
+    }
+    bounds = OPEN_WATERS_REGIONS.get(region_name)
+    if bounds is None or points is None or points.empty or "timestamp" not in points:
+        return result
+
+    now = now or pd.Timestamp.now(tz="UTC")
+    now = pd.Timestamp(now)
+    now = now.tz_localize("UTC") if now.tzinfo is None else now.tz_convert("UTC")
+    south, west, north, east = bounds
+    corridor = points.copy()
+    corridor["timestamp"] = pd.to_datetime(corridor["timestamp"], utc=True, errors="coerce")
+    corridor = corridor[
+        corridor["timestamp"].notna()
+        & corridor["latitude"].between(south, north)
+        & corridor["longitude"].between(west, east)
+    ]
+    if corridor.empty:
+        return result
+
+    latest = corridor["timestamp"].max()
+    latest_age = max(0.0, (now - latest).total_seconds())
+    recent = corridor[corridor["timestamp"] >= now - pd.Timedelta(minutes=max(1, int(window_minutes)))]
+    result.update({
+        "recent_tanker_count": int(recent["mmsi"].astype(str).nunique()) if "mmsi" in recent else 0,
+        "recent_position_count": int(len(recent)),
+        "source_count": int(recent["source"].nunique()) if "source" in recent else 0,
+        "latest_age_seconds": round(latest_age),
+        "observed": bool(not recent.empty and latest_age <= max(900, int(window_minutes) * 60)),
+    })
+    return result
+
+
 def _hull_polygon(longitude: float, latitude: float, course: float, length_m: float = 4200, beam_m: float = 1100) -> list[list[float]]:
     """Create an intentionally enlarged, heading-aligned hull footprint for the 3D map."""
     heading = math.radians(course % 360)
