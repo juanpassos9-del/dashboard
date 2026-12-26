@@ -14732,7 +14732,7 @@ def pagina_watchlist_quant():
         get_watchlist_quant_cached.clear()
 
     try:
-        payload = get_watchlist_quant_cached(global_data, "watchlist_quant_v6")
+        payload = get_watchlist_quant_cached(global_data, "watchlist_quant_v7")
     except Exception as e:
         st.error(f"Nao foi possivel gerar o screening quant agora: {e}")
         return
@@ -14797,6 +14797,89 @@ def pagina_watchlist_quant():
         )
     with tab3:
         st.markdown("#### Pairs Trading / StatArb")
+        pair_trade = payload.get("benchmark_pair_trade", {})
+        st.markdown("##### Pair trading · S&P 500 × Nasdaq")
+        st.caption(
+            "Modelo independente da anomalia de retornos: spread de log-preços com hedge ratio OLS e teste Engle–Granger. "
+            "Leitura exploratória para paper trading; não envia ordens nem dimensiona contratos."
+        )
+        if not pair_trade.get("ready"):
+            st.warning(pair_trade.get("reason", "Dados insuficientes para avaliar o par."))
+        else:
+            pair_kpis = st.columns(4)
+            pair_kpis[0].metric("Estado", pair_trade["state"])
+            pair_kpis[1].metric("Z do spread", f"{pair_trade['zscore']:+.2f}")
+            pair_kpis[2].metric("Hedge beta", f"{pair_trade['beta']:.3f}")
+            pair_kpis[3].metric("p-value", f"{pair_trade['p_value']:.4f}")
+            if not pair_trade["cointegrated"]:
+                st.info(pair_trade["guidance"])
+            elif pair_trade["direction"] in {"LONG spread", "SHORT spread"}:
+                st.warning(
+                    f"**Hipótese de paper trade: {pair_trade['direction']}** · "
+                    f"Long **{pair_trade['long']}** / short **{pair_trade['short']}**."
+                )
+                st.markdown(pair_trade["guidance"])
+            else:
+                st.info(f"**{pair_trade['state']}** · {pair_trade['guidance']}")
+            st.caption(
+                f"Spread: `{pair_trade['spread_definition']}` · "
+                f"limites candidatos: entrada |Z| ≥ {pair_trade['entry_zscore']:.1f}, "
+                f"saída |Z| ≤ {pair_trade['exit_zscore']:.1f}, "
+                f"invalidação |Z| ≥ {pair_trade['invalidation_zscore']:.1f} · "
+                f"Engle–Granger: p ≤ {pair_trade['coint_limit']:.2f} · "
+                f"{pair_trade['observations']} pregões · {pair_trade['price_mode']}"
+            )
+            st.caption(
+                f"O beta orienta o nocional relativo das pernas, mas não calcula quantidade de contratos; "
+                "multiplicadores, custos, slippage e funding ainda precisam entrar na validação walk-forward."
+            )
+            if pair_trade.get("half_life_days") is not None:
+                st.caption(f"Meia-vida estimada do spread: {pair_trade['half_life_days']:.1f} pregões; estimativa histórica, não prazo prometido de convergência.")
+            if pair_trade.get("quote_sources"):
+                sources = " + ".join(str(value) for value in pair_trade["quote_sources"].values() if value)
+                ages = pair_trade.get("quote_ages_seconds", {})
+                age_text = " · ".join(
+                    f"{label}: {float(ages[key]):.0f}s"
+                    for key, label in (("spx", "S&P"), ("nasdaq", "Nasdaq"))
+                    if ages.get(key) is not None
+                )
+                st.caption(
+                    f"Fontes das duas pernas: {sources}"
+                    + (f" · idade: {age_text}" if age_text else "")
+                    + ". Cotações proxy/perpétuas são ancoradas pela variação desde o fechamento; a base pode diferir do índice."
+                )
+            points = pair_trade.get("chart_points", [])
+            if points:
+                import plotly.graph_objects as go
+
+                chart = pd.DataFrame(points)
+                fig = go.Figure()
+                fig.add_hrect(
+                    y0=-pair_trade["entry_zscore"], y1=pair_trade["entry_zscore"],
+                    fillcolor="rgba(148,163,184,.08)", line_width=0,
+                )
+                fig.add_hline(y=pair_trade["entry_zscore"], line_dash="dash", line_color="#F87171")
+                fig.add_hline(y=-pair_trade["entry_zscore"], line_dash="dash", line_color="#34D399")
+                fig.add_hline(y=0, line_color="#64748B", line_width=1)
+                fig.add_trace(go.Scatter(
+                    x=chart["date"].iloc[:-1], y=chart["zscore"].iloc[:-1],
+                    mode="lines", name="Z diário", line={"color": "#38BDF8", "width": 2},
+                ))
+                fig.add_trace(go.Scatter(
+                    x=[chart["date"].iloc[-1]], y=[chart["zscore"].iloc[-1]],
+                    mode="markers+text", text=["Atual"], textposition="top center",
+                    marker={"symbol": "diamond", "size": 10, "color": "#F8FAFC"},
+                    name="Leitura atual",
+                ))
+                fig.update_layout(
+                    height=280, margin={"l": 25, "r": 20, "t": 18, "b": 25},
+                    paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="#0B1220",
+                    font={"color": "#CBD5E1"}, showlegend=False,
+                    xaxis={"title": "Pregões recentes", "showgrid": False},
+                    yaxis={"title": "Z-score do spread", "gridcolor": "#1E293B"},
+                )
+                st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+        st.markdown("##### Pares do universo geral")
         fmt_quant_df(
             payload.get("pairs", []),
             ["pair", "block", "long", "short", "corr", "zscore", "price_mode", "score", "setup"],

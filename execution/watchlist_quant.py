@@ -665,14 +665,156 @@ def _return_anomaly_signal(
     }
 
 
+def _benchmark_pair_trade(
+    frames: dict[str, pd.DataFrame],
+    live_prices: dict[str, dict[str, Any]] | None = None,
+    min_observations: int = 120,
+    max_observations: int = 252,
+    spread_window: int = 80,
+    coint_limit: float = 0.10,
+    entry_zscore: float = 2.0,
+    exit_zscore: float = 0.5,
+    invalidation_zscore: float = 3.0,
+) -> dict[str, Any]:
+    """Screen a preselected S&P 500/Nasdaq log-price spread for paper trading."""
+    spx = frames.get("^GSPC", pd.DataFrame())
+    nasdaq = frames.get("^IXIC", pd.DataFrame())
+    if spx.empty or nasdaq.empty or "Close" not in spx or "Close" not in nasdaq:
+        return {"ready": False, "reason": "Histórico diário do S&P 500 ou Nasdaq indisponível."}
+
+    prices = pd.concat([
+        pd.to_numeric(spx["Close"], errors="coerce").rename("spx"),
+        pd.to_numeric(nasdaq["Close"], errors="coerce").rename("nasdaq"),
+    ], axis=1, join="inner").dropna().tail(max_observations)
+    prices = prices[(prices["spx"] > 0) & (prices["nasdaq"] > 0)]
+    try:
+        from zoneinfo import ZoneInfo
+
+        today_ny = datetime.now(ZoneInfo("America/New_York")).date()
+    except Exception:
+        today_ny = datetime.now().date()
+    if len(prices) > min_observations and pd.Timestamp(prices.index[-1]).date() >= today_ny:
+        prices = prices.iloc[:-1]
+    if len(prices) < min_observations:
+        return {
+            "ready": False,
+            "reason": f"Histórico insuficiente: necessários ao menos {min_observations} pregões alinhados.",
+        }
+
+    log_spx = np.log(prices["spx"].to_numpy(dtype=float))
+    log_nasdaq = np.log(prices["nasdaq"].to_numpy(dtype=float))
+    if np.std(log_spx) <= 1e-12 or np.std(log_nasdaq) <= 1e-12:
+        return {"ready": False, "reason": "Variação insuficiente para estimar o spread do par."}
+
+    try:
+        _test_stat, p_value, _critical_values = coint(log_spx, log_nasdaq, trend="c", autolag="aic")
+        beta, intercept = np.polyfit(log_nasdaq, log_spx, 1)
+    except (ValueError, FloatingPointError, np.linalg.LinAlgError):
+        return {"ready": False, "reason": "Não foi possível estimar a relação estatística do par."}
+    if not math.isfinite(float(p_value)) or not math.isfinite(float(beta)) or beta <= 0:
+        return {"ready": False, "reason": "Estimativa inválida ou hedge ratio não positivo para o par."}
+
+    spread = log_spx - (intercept + beta * log_nasdaq)
+    recent_spread = spread[-min(spread_window, len(spread)):]
+    spread_mean = float(np.mean(recent_spread))
+    spread_std = float(np.std(recent_spread, ddof=1)) if len(recent_spread) > 1 else 0.0
+    if not math.isfinite(spread_std) or spread_std <= 1e-12:
+        return {"ready": False, "reason": "Dispersão histórica insuficiente para calcular o Z-score do spread."}
+
+    live_spx = _safe_float((live_prices or {}).get("^GSPC", {}).get("price"), 0.0)
+    live_nasdaq = _safe_float((live_prices or {}).get("^IXIC", {}).get("price"), 0.0)
+    live_pair = live_spx > 0 and live_nasdaq > 0
+    if live_pair:
+        # Anchor the proxy quotes to each instrument's own last close to avoid
+        # treating an index/perpetual price-level basis as a spread signal.
+        current_spread = float(spread[-1]) + math.log(live_spx / float(prices["spx"].iloc[-1])) \
+            - beta * math.log(live_nasdaq / float(prices["nasdaq"].iloc[-1]))
+        price_mode = "WebSocket · variação relativa desde o último fechamento"
+    else:
+        current_spread = float(spread[-1])
+        price_mode = "Yahoo · último candle diário"
+    zscore = float((current_spread - spread_mean) / spread_std)
+
+    lagged = spread[:-1]
+    changes = np.diff(spread)
+    lag_var = float(np.var(lagged)) if len(lagged) else 0.0
+    slope = float(np.cov(lagged, changes, ddof=0)[0, 1] / lag_var) if lag_var > 1e-12 else 0.0
+    half_life = float(-math.log(2) / slope) if slope < 0 else None
+    cointegrated = float(p_value) <= coint_limit
+    long_side = short_side = "—"
+    direction = "Aguardar"
+    if not cointegrated:
+        state = "Relação não validada"
+        guidance = "O teste Engle–Granger não confirmou cointegração na janela; não há hipótese de par agora."
+    elif abs(zscore) >= invalidation_zscore:
+        state = "Extremo fora da faixa de entrada"
+        guidance = "O spread ultrapassou a faixa candidata de invalidação; não perseguir a divergência. Reavaliar o modelo."
+    elif zscore >= entry_zscore:
+        state = "Spread esticado acima da média"
+        direction = "SHORT spread"
+        long_side, short_side = "Nasdaq 100", "S&P 500"
+        guidance = "Hipótese de paper trade: short S&P 500 e long Nasdaq, com nocional ajustado pelo beta; observar reversão do spread."
+    elif zscore <= -entry_zscore:
+        state = "Spread esticado abaixo da média"
+        direction = "LONG spread"
+        long_side, short_side = "S&P 500", "Nasdaq 100"
+        guidance = "Hipótese de paper trade: long S&P 500 e short Nasdaq, com nocional ajustado pelo beta; observar reversão do spread."
+    elif abs(zscore) <= exit_zscore:
+        state = "Próximo da média · zona candidata de saída"
+        guidance = "Spread perto da média; pela regra candidata, seria zona para encerrar uma posição de reversão, não abrir outra."
+    else:
+        state = "Spread dentro da faixa de espera"
+        guidance = f"Sem entrada: aguardar |Z| ≥ {entry_zscore:.1f}; a zona candidata de saída é |Z| ≤ {exit_zscore:.1f}."
+
+    chart_points = [
+        {"date": pd.Timestamp(index).strftime("%Y-%m-%d"), "zscore": round(float(value), 3)}
+        for index, value in zip(prices.index[-len(recent_spread):], (recent_spread - spread_mean) / spread_std)
+        if math.isfinite(float(value))
+    ]
+    chart_points.append({"date": "Atual", "zscore": round(zscore, 3)})
+    quote_sources = {
+        "spx": (live_prices or {}).get("^GSPC", {}).get("source"),
+        "nasdaq": (live_prices or {}).get("^IXIC", {}).get("source"),
+    } if live_pair else {}
+    quote_ages = {
+        "spx": (live_prices or {}).get("^GSPC", {}).get("age_seconds"),
+        "nasdaq": (live_prices or {}).get("^IXIC", {}).get("age_seconds"),
+    } if live_pair else {}
+    return {
+        "ready": True,
+        "pair": "S&P 500 / Nasdaq 100",
+        "model": "Spread de log-preços · OLS + Engle–Granger",
+        "direction": direction,
+        "state": state,
+        "guidance": guidance,
+        "long": long_side,
+        "short": short_side,
+        "beta": round(float(beta), 4),
+        "p_value": round(float(p_value), 5),
+        "cointegrated": cointegrated,
+        "coint_limit": coint_limit,
+        "zscore": round(zscore, 3),
+        "entry_zscore": entry_zscore,
+        "exit_zscore": exit_zscore,
+        "invalidation_zscore": invalidation_zscore,
+        "half_life_days": round(half_life, 1) if half_life is not None and math.isfinite(half_life) else None,
+        "observations": len(prices),
+        "price_mode": price_mode,
+        "quote_sources": quote_sources,
+        "quote_ages_seconds": quote_ages,
+        "chart_points": chart_points,
+        "spread_definition": "ln(S&P 500) − (α + β × ln(Nasdaq 100))",
+    }
+
+
 def build_watchlist_quant(
     global_data: dict | None = None,
     max_items: int = 12,
     history_frames: dict[str, pd.DataFrame] | None = None,
 ) -> dict[str, Any]:
     universe = _asset_universe()
-    frames = history_frames if history_frames is not None else _download_history([item["ticker"] for item in universe])
     quant_assets = universe + RETURN_ANOMALY_ASSETS
+    frames = history_frames if history_frames is not None else _download_history([item["ticker"] for item in quant_assets])
     live_prices = _fresh_realtime_prices(global_data, quant_assets)
     snapshots = []
     for item in universe:
@@ -689,6 +831,7 @@ def build_watchlist_quant(
     pairs = _pairs_signals(universe, frames, max_pairs=max_items, live_prices=live_prices)
     cointegration = _cointegration_signals(universe, frames, max_pairs=max_items, live_prices=live_prices)
     return_anomaly = _return_anomaly_signal(frames, live_prices)
+    benchmark_pair_trade = _benchmark_pair_trade(frames, live_prices)
     event_driven = sorted(
         [signal for signal in (_event_driven_signal(s) for s in snapshots) if signal],
         key=lambda row: row["score"],
@@ -715,6 +858,7 @@ def build_watchlist_quant(
         "mean_reversion": mean_reversion,
         "pairs": pairs,
         "cointegration": cointegration,
+        "benchmark_pair_trade": benchmark_pair_trade,
         "return_anomaly": return_anomaly,
         "event_driven": event_driven,
         "volatility": volatility,
