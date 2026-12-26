@@ -14867,18 +14867,35 @@ def pagina_watchlist_quant():
             kpi2.metric("Nasdaq 100 · retorno", f"{anomaly['nasdaq_return_pct']:+.2f}%")
             kpi3.metric("Z da divergência", f"{anomaly['zscore']:+.2f}", help="Desvio do retorno relativo ajustado por beta contra a distribuição dos últimos 60 pregões.")
             kpi4.metric("Beta histórico", f"{anomaly['beta']:.2f}")
-            state_color = "#F87171" if abs(anomaly["zscore"]) >= anomaly["threshold"] else "#34D399"
-            st.markdown(
-                f"**Leitura:** <span style='color:{state_color};font-weight:700'>{html.escape(anomaly['state'])}</span> · "
-                f"{html.escape(anomaly['convergence'])}",
-                unsafe_allow_html=True,
+            is_anomaly = abs(anomaly["zscore"]) >= anomaly["threshold"]
+            if is_anomaly:
+                st.warning(
+                    f"**Anomalia relativa em {anomaly['anomaly_asset']}** · {anomaly['relative_reading']}"
+                )
+                st.markdown(
+                    f"**Hipótese de par:** long **{anomaly['long']}** / short **{anomaly['short']}**. "
+                    "É uma posição relativa: busca a redução da divergência, não prevê que o ativo comprado suba sozinho."
+                )
+                st.markdown(f"**O que observar:** {anomaly['action_guidance']}")
+            else:
+                st.info(f"**{anomaly['state']}** · {anomaly['relative_reading']}")
+                st.markdown(f"**O que fazer:** {anomaly['action_guidance']}")
+
+            residual_gap = anomaly["residual_pp"] - anomaly["historical_mean_pp"]
+            st.caption(
+                f"Spread beta-ajustado: {anomaly['residual_pp']:+.2f} p.p. · "
+                f"média dos 60 pregões: {anomaly['historical_mean_pp']:+.2f} p.p. · "
+                f"distância da média: {residual_gap:+.2f} p.p."
             )
-            sides = f" | Hipótese relativa: long {anomaly['long']} / short {anomaly['short']}" if anomaly["long"] != "—" else ""
             source_note = " + ".join(str(value) for value in anomaly.get("quote_sources", {}).values() if value)
             st.caption(
                 f"Fonte atual: {anomaly['price_mode']}" + (f" ({source_note})" if source_note else "")
-                + f" · {anomaly['observations']} pregões na janela.{sides}"
+                + f" · {anomaly['observations']} pregões na janela."
             )
+            if anomaly["price_mode"] == "Yahoo · último candle diário":
+                st.caption("Base diária, não intradiária; a leitura não deve ser tratada como gatilho ao vivo.")
+            else:
+                st.caption("Cotações ao vivo usam proxies perpétuos; o beta orienta a relação, mas o tamanho de cada perna não é calculado aqui.")
             points = anomaly.get("chart_points", [])
             if points:
                 import plotly.graph_objects as go
@@ -14890,6 +14907,16 @@ def pagina_watchlist_quant():
                 fig.add_hline(y=-anomaly["threshold"], line_dash="dash", line_color="#34D399")
                 fig.add_hline(y=0, line_color="#64748B", line_width=1)
                 fig.add_trace(go.Scatter(x=chart["date"], y=chart["zscore"], mode="lines", name="Z da divergência", line={"color": "#38BDF8", "width": 2}))
+                fig.add_trace(go.Scatter(
+                    x=[chart["date"].iloc[-1]],
+                    y=[anomaly["zscore"]],
+                    mode="markers+text",
+                    text=["Atual"],
+                    textposition="top center",
+                    marker={"symbol": "diamond", "size": 10, "color": "#F8FAFC", "line": {"color": "#0B1220", "width": 1}},
+                    hovertemplate="Z atual: %{y:+.2f}<extra></extra>",
+                    showlegend=False,
+                ))
                 fig.update_layout(
                     height=310, margin={"l": 25, "r": 20, "t": 22, "b": 30},
                     paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="#0B1220",

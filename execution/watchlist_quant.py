@@ -605,17 +605,30 @@ def _return_anomaly_signal(
     residual_now = spx_return - beta * nasdaq_return
     zscore = (residual_now - mean) / std
     if zscore >= threshold:
-        state = "S&P 500 acima da relação histórica"
-        convergence = "Possível convergência: Nasdaq superar o S&P 500"
+        state = "S&P 500 relativamente esticado"
+        convergence = "Se o spread reverter, Nasdaq pode recuperar terreno relativo"
         long_side, short_side = "Nasdaq 100", "S&P 500"
+        anomaly_asset = "S&P 500"
+        relative_reading = "O retorno do S&P 500 está acima da relação beta-ajustada com o Nasdaq."
+        action_guidance = "Manter o par em observação; considerar a hipótese apenas se o Z parar de subir e começar a recuar em direção a zero."
     elif zscore <= -threshold:
-        state = "S&P 500 abaixo da relação histórica"
-        convergence = "Possível convergência: S&P 500 superar o Nasdaq"
+        state = "S&P 500 relativamente pressionado"
+        convergence = "Se o spread reverter, S&P 500 pode recuperar terreno relativo"
         long_side, short_side = "S&P 500", "Nasdaq 100"
+        anomaly_asset = "Nasdaq 100"
+        relative_reading = "O S&P 500 está abaixo da relação beta-ajustada com o Nasdaq."
+        action_guidance = "Manter o par em observação; considerar a hipótese apenas se o Z parar de cair e começar a subir em direção a zero."
     else:
-        state = "Dentro da faixa histórica"
-        convergence = "Sem distorção estatística relevante"
+        state = "Sem distorção relevante"
+        convergence = "Spread dentro da faixa histórica de referência"
         long_side = short_side = "—"
+        anomaly_asset = "Nenhum"
+        relative_reading = (
+            "S&P 500 lidera levemente no spread ajustado." if zscore > 0 else
+            "Nasdaq lidera levemente no spread ajustado." if zscore < 0 else
+            "Os dois índices estão próximos da média do spread ajustado."
+        )
+        action_guidance = f"Sem par sugerido agora; aguardar o Z ultrapassar +{threshold:.1f} ou -{threshold:.1f} para investigar uma distorção."
 
     chart_returns = returns.copy()
     chart_residual = chart_returns["spx"] - beta * chart_returns["nasdaq"]
@@ -637,6 +650,9 @@ def _return_anomaly_signal(
         "threshold": threshold,
         "state": state,
         "convergence": convergence,
+        "anomaly_asset": anomaly_asset,
+        "relative_reading": relative_reading,
+        "action_guidance": action_guidance,
         "long": long_side,
         "short": short_side,
         "price_mode": price_mode,
