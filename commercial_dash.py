@@ -2785,9 +2785,19 @@ def _cached_oil_fundamentals(refresh_nonce: int = 0) -> dict:
     try:
         import inspect
 
-        parameters = inspect.signature(fetch_oil_fundamentals).parameters
-        if "api_key" in parameters:
-            return fetch_oil_fundamentals(api_key=_get_secret_value("EIA_API_KEY"))
+        parameters = inspect.signature(fetch_oil_fundamentals).parameters.values()
+        required_parameters = [
+            parameter for parameter in parameters
+            if parameter.default is inspect.Parameter.empty
+        ]
+        if required_parameters:
+            return {
+                "status": "legacy_collector",
+                "source": "EIA WPSR",
+                "series": {},
+                "pressure": {"available": False},
+                "failures": ["A instância ainda carregou uma versão antiga do coletor EIA."],
+            }
         return fetch_oil_fundamentals()
     except Exception as exc:
         return {
@@ -3195,8 +3205,8 @@ def pagina_petroleo():
             st.dataframe(pd.DataFrame(pressure["components"]), use_container_width=True, hide_index=True)
     elif fundamentals.get("status") == "partial":
         st.warning("A EIA não entregou cobertura suficiente nesta consulta. Nenhum valor foi estimado ou preenchido.")
-    elif fundamentals.get("status") == "missing_key":
-        st.info("Esta instância ainda está com o coletor antigo da EIA. A coleta sem chave está disponível na versão atual; o app precisa concluir a atualização para habilitá-la.")
+    elif fundamentals.get("status") == "legacy_collector":
+        st.info("A instância ainda carregou uma versão antiga do coletor. Atualize ou reinicie o app para usar a fonte pública WPSR, sem chave.")
 
     series_rows = fundamentals.get("series") or {}
     main_metrics = ["crude_stocks", "gasoline_stocks", "distillate_stocks", "spr_stocks"]

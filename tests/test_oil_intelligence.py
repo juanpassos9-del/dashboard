@@ -116,6 +116,16 @@ def test_dashboard_defers_oil_module_import_until_oil_data_is_requested():
     assert top_level_oil_imports == []
 
 
+def test_oil_dashboard_path_does_not_require_or_read_an_eia_api_key():
+    root = Path(__file__).resolve().parents[1]
+    oil_sources = [
+        (root / "commercial_dash.py").read_text(encoding="utf-8"),
+        (root / "execution" / "oil_intelligence.py").read_text(encoding="utf-8"),
+    ]
+
+    assert all("EIA_API_KEY" not in source for source in oil_sources)
+
+
 def test_oil_quote_selection_uses_futures_symbols_and_not_etf_proxies():
     payload = {"categories": {"oil": [
         {"symbol": "BNO", "name": "Brent ETF", "price": 30},
