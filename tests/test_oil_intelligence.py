@@ -1,5 +1,8 @@
 from datetime import date
 from io import BytesIO
+from pathlib import Path
+import subprocess
+import sys
 from unittest.mock import Mock, patch
 
 from openpyxl import Workbook
@@ -76,6 +79,29 @@ def test_fetch_uses_public_wpsr_bulk_file_without_api_key():
     assert result["status"] == "ok"
     assert result["source"].startswith("EIA Weekly Petroleum Status Report")
     assert result["series"]["crude_stocks"][0] == {"period": "2026-12-18", "value": 110.0}
+
+
+def test_oil_module_import_does_not_require_xlsx_parser_at_dashboard_startup():
+    code = """
+import builtins
+original_import = builtins.__import__
+def import_without_openpyxl(name, *args, **kwargs):
+    if name == 'openpyxl' or name.startswith('openpyxl.'):
+        raise ImportError('openpyxl intentionally unavailable in startup test')
+    return original_import(name, *args, **kwargs)
+builtins.__import__ = import_without_openpyxl
+from execution.oil_intelligence import EIA_SERIES, extract_oil_asset_quotes, fetch_oil_fundamentals
+assert len(EIA_SERIES) == 9
+assert callable(extract_oil_asset_quotes)
+assert callable(fetch_oil_fundamentals)
+"""
+    subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[1],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
 
 
 def test_oil_quote_selection_uses_futures_symbols_and_not_etf_proxies():

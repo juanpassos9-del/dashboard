@@ -9,7 +9,6 @@ import math
 import statistics
 from typing import Any
 
-from openpyxl import load_workbook
 import requests
 
 
@@ -54,6 +53,8 @@ def _finite_number(value: Any) -> float | None:
 
 def _read_wpsr_workbook(content: bytes, history_length: int = 520) -> dict[str, list[dict[str, Any]]]:
     """Read weekly national series from WPSR tabs, excluding the 4-week tabs."""
+    from openpyxl import load_workbook
+
     limit = min(max(int(history_length), 1), 5000)
     wanted = {series.series_id: key for key, series in EIA_SERIES.items()}
     normalized: dict[str, list[dict[str, Any]]] = {key: [] for key in EIA_SERIES}
