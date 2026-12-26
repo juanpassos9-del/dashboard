@@ -2782,7 +2782,21 @@ def _cached_oil_fundamentals(refresh_nonce: int = 0) -> dict:
             "pressure": {"available": False},
             "failures": [f"Oil module import: {type(exc).__name__}"],
         }
-    return fetch_oil_fundamentals()
+    try:
+        import inspect
+
+        parameters = inspect.signature(fetch_oil_fundamentals).parameters
+        if "api_key" in parameters:
+            return fetch_oil_fundamentals(api_key=_get_secret_value("EIA_API_KEY"))
+        return fetch_oil_fundamentals()
+    except Exception as exc:
+        return {
+            "status": "error",
+            "source": "EIA WPSR",
+            "series": {},
+            "pressure": {"available": False},
+            "failures": [f"Oil fundamentals: {type(exc).__name__}"],
+        }
 
 
 def _oil_asset_quotes(global_data: dict | None) -> dict[str, dict]:
@@ -2791,6 +2805,14 @@ def _oil_asset_quotes(global_data: dict | None) -> dict[str, dict]:
         return extract_oil_asset_quotes(global_data)
     except Exception:
         return {}
+
+
+def _oil_series_field(definition, field: str, legacy_index: int, default: str = "") -> str:
+    if hasattr(definition, field):
+        return str(getattr(definition, field))
+    if isinstance(definition, (tuple, list)) and len(definition) > legacy_index:
+        return str(definition[legacy_index])
+    return default
 
 
 def _render_oil_ais_routes(go):
@@ -3173,6 +3195,8 @@ def pagina_petroleo():
             st.dataframe(pd.DataFrame(pressure["components"]), use_container_width=True, hide_index=True)
     elif fundamentals.get("status") == "partial":
         st.warning("A EIA não entregou cobertura suficiente nesta consulta. Nenhum valor foi estimado ou preenchido.")
+    elif fundamentals.get("status") == "missing_key":
+        st.info("Esta instância ainda está com o coletor antigo da EIA. A coleta sem chave está disponível na versão atual; o app precisa concluir a atualização para habilitá-la.")
 
     series_rows = fundamentals.get("series") or {}
     main_metrics = ["crude_stocks", "gasoline_stocks", "distillate_stocks", "spr_stocks"]
@@ -3183,13 +3207,15 @@ def pagina_petroleo():
             col.metric(key.replace("_", " ").title(), "Sem dado")
             continue
         metric = (pressure.get("metrics") or {}).get(key) or {}
+        label = _oil_series_field(definition, "label", 2, key.replace("_", " ").title())
+        series_id = _oil_series_field(definition, "series_id", 1, "EIA")
         if metric.get("available"):
             latest = float(metric["latest"])
             weekly_change = metric.get("weekly_change")
-            col.metric(definition.label, f"{latest:,.0f} mil bbl", f"{weekly_change:+,.0f} mil bbl vs semana anterior" if weekly_change is not None else None)
-            col.caption(f"Semana de {metric.get('latest_period')} · EIA {definition.series_id}")
+            col.metric(label, f"{latest:,.0f} mil bbl", f"{weekly_change:+,.0f} mil bbl vs semana anterior" if weekly_change is not None else None)
+            col.caption(f"Semana de {metric.get('latest_period')} · EIA {series_id}")
         else:
-            col.metric(definition.label, "Sem dado")
+            col.metric(label, "Sem dado")
 
     if series_rows:
         stock_fig = go.Figure()
@@ -3199,7 +3225,7 @@ def pagina_petroleo():
                 stock_fig.add_trace(go.Scatter(
                     x=[row["period"] for row in reversed(rows)],
                     y=[row["value"] for row in reversed(rows)],
-                    name=EIA_SERIES[key].label,
+                    name=_oil_series_field(EIA_SERIES[key], "label", 2, key),
                     mode="lines",
                 ))
         stock_fig.update_layout(
@@ -3217,7 +3243,7 @@ def pagina_petroleo():
                 flow_fig.add_trace(go.Scatter(
                     x=[row["period"] for row in reversed(rows)],
                     y=[row["value"] for row in reversed(rows)],
-                    name=EIA_SERIES[key].label,
+                    name=_oil_series_field(EIA_SERIES[key], "label", 2, key),
                     mode="lines",
                 ))
         if flow_fig.data:
@@ -3235,9 +3261,11 @@ def pagina_petroleo():
             if not metric.get("available"):
                 continue
             table_rows.append({
-                "Indicador": definition.label, "Último": metric.get("latest"), "Unidade": definition.unit,
+                "Indicador": _oil_series_field(definition, "label", 2, key), "Último": metric.get("latest"),
+                "Unidade": _oil_series_field(definition, "unit", 3),
                 "Semana": metric.get("latest_period"), "Variação semanal": metric.get("weekly_change"),
-                "Desvio sazonal (%)": metric.get("seasonal_deviation_pct"), "Série EIA": definition.series_id,
+                "Desvio sazonal (%)": metric.get("seasonal_deviation_pct"),
+                "Série EIA": _oil_series_field(definition, "series_id", 1),
             })
         if table_rows:
             with st.expander("Séries, período e detalhes de cálculo", expanded=False):
