@@ -14732,7 +14732,7 @@ def pagina_watchlist_quant():
         get_watchlist_quant_cached.clear()
 
     try:
-        payload = get_watchlist_quant_cached(global_data, "watchlist_quant_v5")
+        payload = get_watchlist_quant_cached(global_data, "watchlist_quant_v6")
     except Exception as e:
         st.error(f"Nao foi possivel gerar o screening quant agora: {e}")
         return
@@ -14862,24 +14862,41 @@ def pagina_watchlist_quant():
         if not anomaly.get("ready"):
             st.warning(anomaly.get("reason", "Dados insuficientes para calcular a anomalia."))
         else:
+            zscore = float(anomaly.get("zscore") or 0.0)
+            threshold = float(anomaly.get("threshold") or 1.5)
+            is_anomaly = abs(zscore) >= threshold
+            anomaly_asset = anomaly.get("anomaly_asset") or (
+                "S&P 500" if zscore >= threshold else "Nasdaq 100" if zscore <= -threshold else "Nenhum"
+            )
+            relative_reading = anomaly.get("relative_reading") or (
+                "O retorno do S&P 500 está acima da relação beta-ajustada com o Nasdaq."
+                if zscore >= threshold else
+                "O S&P 500 está abaixo da relação beta-ajustada com o Nasdaq."
+                if zscore <= -threshold else
+                "O spread permanece dentro da faixa histórica de referência."
+            )
+            action_guidance = anomaly.get("action_guidance") or (
+                "Manter o par em observação e aguardar o Z começar a recuar em direção a zero."
+                if is_anomaly else
+                f"Sem par sugerido agora; aguardar o Z ultrapassar +{threshold:.1f} ou -{threshold:.1f}."
+            )
             kpi1, kpi2, kpi3, kpi4 = st.columns(4)
             kpi1.metric("S&P 500 · retorno", f"{anomaly['spx_return_pct']:+.2f}%")
             kpi2.metric("Nasdaq 100 · retorno", f"{anomaly['nasdaq_return_pct']:+.2f}%")
             kpi3.metric("Z da divergência", f"{anomaly['zscore']:+.2f}", help="Desvio do retorno relativo ajustado por beta contra a distribuição dos últimos 60 pregões.")
             kpi4.metric("Beta histórico", f"{anomaly['beta']:.2f}")
-            is_anomaly = abs(anomaly["zscore"]) >= anomaly["threshold"]
             if is_anomaly:
                 st.warning(
-                    f"**Anomalia relativa em {anomaly['anomaly_asset']}** · {anomaly['relative_reading']}"
+                    f"**Anomalia relativa em {anomaly_asset}** · {relative_reading}"
                 )
                 st.markdown(
                     f"**Hipótese de par:** long **{anomaly['long']}** / short **{anomaly['short']}**. "
                     "É uma posição relativa: busca a redução da divergência, não prevê que o ativo comprado suba sozinho."
                 )
-                st.markdown(f"**O que observar:** {anomaly['action_guidance']}")
+                st.markdown(f"**O que observar:** {action_guidance}")
             else:
-                st.info(f"**{anomaly['state']}** · {anomaly['relative_reading']}")
-                st.markdown(f"**O que fazer:** {anomaly['action_guidance']}")
+                st.info(f"**{anomaly.get('state', 'Sem distorção relevante')}** · {relative_reading}")
+                st.markdown(f"**O que fazer:** {action_guidance}")
 
             residual_gap = anomaly["residual_pp"] - anomaly["historical_mean_pp"]
             st.caption(
