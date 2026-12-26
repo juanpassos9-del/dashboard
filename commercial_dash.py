@@ -14724,12 +14724,15 @@ def get_watchlist_quant_cached(global_data, schema_version="watchlist_quant_v4")
 @st.fragment(run_every="15s")
 def pagina_watchlist_quant():
     """Quant screening using dashboard/watchlist universe."""
-    st.title("WATCHLIST QUANT")
-    st.caption("Triagem de tendência, desvios, pares estatísticos e regime de volatilidade, com a origem dos preços visível.")
+    heading, actions = st.columns([5, 1])
+    with heading:
+        st.title("WATCHLIST QUANT")
+        st.caption("Screening quantitativo multiativos · tendência, desvios, pares e volatilidade")
 
     global_data = get_global_markets_data()
-    if st.button("Atualizar WATCHLIST QUANT", type="primary", use_container_width=True, key="watchlist_quant_refresh"):
-        get_watchlist_quant_cached.clear()
+    with actions:
+        if st.button("Atualizar", icon=":material/refresh:", use_container_width=True, key="watchlist_quant_refresh"):
+            get_watchlist_quant_cached.clear()
 
     try:
         payload = get_watchlist_quant_cached(global_data, "watchlist_quant_v8")
@@ -14737,49 +14740,68 @@ def pagina_watchlist_quant():
         st.error(f"Nao foi possivel gerar o screening quant agora: {e}")
         return
 
-    st.markdown(
-        f"""
-        <style>
-          .quant-kpis {{display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin:10px 0 18px;}}
-          .quant-kpi {{background:#0B1220; border:1px solid #1F2937; border-radius:8px; padding:12px;}}
-          .quant-kpi span {{display:block; color:#94A3B8; font-size:.72rem; font-weight:900; text-transform:uppercase;}}
-          .quant-kpi strong {{display:block; color:#F8FAFC; font-size:1.05rem; margin-top:5px;}}
-          .quant-note {{border:1px solid #263244; border-left:4px solid #22D3EE; background:#07111F; border-radius:8px; padding:11px 13px; color:#CBD5E1; margin-bottom:14px;}}
-          @media (max-width: 1100px) {{.quant-kpis {{grid-template-columns:repeat(2,minmax(0,1fr));}}}}
-        </style>
-        <div class="quant-kpis">
-          <div class="quant-kpi"><span>Ativos com histórico</span><strong>{payload.get('assets_loaded', 0)}</strong></div>
-          <div class="quant-kpi"><span>Preço WS fresco</span><strong>{payload.get('screen_realtime_assets', 0)}</strong></div>
-          <div class="quant-kpi"><span>Preço diário/fallback</span><strong>{payload.get('screen_daily_assets', 0)}</strong></div>
-          <div class="quant-kpi"><span>Atualizado</span><strong>{html.escape(str(payload.get('generated_at', '---')))}</strong></div>
-        </div>
-        <div class="quant-note">Triagem quantitativa; não envia ordens. “WS fresco” descreve o preço atual, não a frequência do histórico usado nos indicadores.</div>
-        """,
-        unsafe_allow_html=True,
-    )
-    st.caption(
-        "As janelas, médias, volatilidade e cointegração usam candles diários do Yahoo. "
-        "Quando há rota e tick com até 20s, o WebSocket atualiza o preço; sem isso, a leitura usa o último fechamento diário."
-    )
+    overview = st.columns(4)
+    overview_items = [
+        ("Ativos analisados", payload.get("assets_loaded", 0), "Com histórico diário suficiente para triagem"),
+        ("Preço WebSocket", payload.get("screen_realtime_assets", 0), "Tick atual com idade máxima de 20s"),
+        ("Preço diário", payload.get("screen_daily_assets", 0), "Sem tick fresco: último fechamento disponível"),
+        ("Atualização", payload.get("generated_at", "—"), "Horário de geração do screening"),
+    ]
+    for column, (label, value, help_text) in zip(overview, overview_items):
+        with column.container(border=True):
+            st.metric(label, value)
+            st.caption(help_text)
 
-    def fmt_quant_df(rows: list[dict[str, Any]], cols: list[str], rename: dict[str, str]):
+    with st.container(border=True):
+        st.markdown("**Como ler o resultado**")
+        st.write(
+            "Cada aba separa o que foi observado do que ainda precisa de confirmação. "
+            "Os indicadores históricos usam candles diários do Yahoo; quando disponível, o preço atual é atualizado por WebSocket. "
+            "O painel não envia ordens nem transforma um desvio em recomendação automática."
+        )
+
+    def render_result(headline: str, detail: str, kind: str = "info"):
+        with st.container(border=True):
+            st.caption("RESULTADO DO SCREENING")
+            getattr(st, kind)(headline)
+            st.write(detail)
+
+    def fmt_quant_df(
+        rows: list[dict[str, Any]],
+        cols: list[str],
+        rename: dict[str, str],
+        empty_message: str = "Nenhuma leitura atende aos critérios desta categoria agora.",
+    ):
         if not rows:
-            st.info("Sem sinais suficientes neste bloco agora.")
+            with st.container(border=True):
+                st.info(empty_message)
             return
         prepared = []
         for row in rows:
             item = dict(row)
+            if item.get("direction") == "LONG spread":
+                item["direction"] = "Long spread"
+            elif item.get("direction") == "SHORT spread":
+                item["direction"] = "Short spread"
+            elif item.get("direction") == "Neutro":
+                item["direction"] = "Sem distorção"
+            if item.get("regime") == "Compressao":
+                item["regime"] = "Compressão"
+            elif item.get("regime") == "Expansao":
+                item["regime"] = "Expansão"
             age = item.get("quote_age_seconds")
             if item.get("is_realtime"):
                 item["quote_freshness"] = f"WS · {float(age):.0f}s" if age is not None else "WS fresco"
                 item["data_source"] = item.get("price_source") or "WebSocket"
             elif item.get("price_mode"):
-                item["quote_freshness"] = item["price_mode"]
+                mode = str(item["price_mode"])
+                item["quote_freshness"] = "WebSocket" if "websocket" in mode.casefold() else "Fechamento diário"
                 sources = item.get("quote_sources") or {}
-                item["data_source"] = " + ".join(str(value) for value in sources.values() if value) or item["price_mode"]
+                item["data_source"] = " + ".join(str(value) for value in sources.values() if value) or mode
                 ages = item.get("quote_ages_seconds") or {}
-                age_labels = [f"{key}: {float(value):.0f}s" for key, value in ages.items() if value is not None]
-                if age_labels and "WS" in str(item["price_mode"]):
+                age_names = {"a": "Perna A", "b": "Perna B", "spx": "S&P", "nasdaq": "Nasdaq"}
+                age_labels = [f"{age_names.get(key, key)} {float(value):.0f}s" for key, value in ages.items() if value is not None]
+                if age_labels and "websocket" in mode.casefold():
                     item["quote_freshness"] += " · " + ", ".join(age_labels)
             else:
                 item["quote_freshness"] = "Diário"
@@ -14787,69 +14809,155 @@ def pagina_watchlist_quant():
             prepared.append(item)
         df = pd.DataFrame(prepared)
         df = df[[col for col in cols if col in df.columns]].rename(columns=rename)
-        st.dataframe(df, hide_index=True, use_container_width=True, height=min(520, 38 + len(df) * 36))
+        status_columns = [name for name in ("Estrutura", "Desvio", "Leitura", "Regime") if name in df.columns]
+        signed_columns = [name for name in ("Ret. 20d %", "Ret. 60d %", "S&P 500 %", "Nasdaq 100 %") if name in df.columns]
+
+        def status_style(value):
+            text = str(value).casefold()
+            if "viés de alta" in text or "long spread" in text:
+                return "color: #6EE7B7; font-weight: 700; background-color: rgba(16,185,129,.10)"
+            if "viés de baixa" in text or "short spread" in text:
+                return "color: #FDA4AF; font-weight: 700; background-color: rgba(244,63,94,.10)"
+            if "desvio" in text:
+                return "color: #FCD34D; font-weight: 700; background-color: rgba(245,158,11,.10)"
+            if "expans" in text:
+                return "color: #FDBA74; font-weight: 700; background-color: rgba(249,115,22,.10)"
+            if "compress" in text:
+                return "color: #7DD3FC; font-weight: 700; background-color: rgba(14,165,233,.10)"
+            return "color: #CBD5E1"
+
+        def signed_style(value):
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                return "color: #94A3B8"
+            return "color: #6EE7B7" if number > 0 else "color: #FDA4AF" if number < 0 else "color: #CBD5E1"
+
+        styled = df.style
+        if status_columns:
+            styled = styled.apply(lambda column: column.map(status_style), subset=status_columns)
+        if signed_columns:
+            styled = styled.apply(lambda column: column.map(signed_style), subset=signed_columns)
+        numeric_formats = {
+            "Preço atual": "localized", "Ret. 20d %": "%+.2f%%", "Ret. 60d %": "%+.2f%%",
+            "MA20": "localized", "MA50": "localized", "Vol. anualizada 20d %": "%.2f%%",
+            "Z distância MA20": "%+.2f", "Z spread": "%+.2f", "Z divergência": "%+.2f",
+            "p-value": "%.4f", "q-value FDR": "%.4f", "Hedge ratio": "%.3f",
+            "Meia-vida (dias)": "%.1f", "Vol. anualizada 252d %": "%.2f%%", "Razão 20/252": "%.2fx",
+            "Desvio 252d": "%+.2f", "ATR14 %": "%.2f%%",
+        }
+        column_config = {
+            name: st.column_config.NumberColumn(format=format_spec)
+            for name, format_spec in numeric_formats.items()
+            if name in df.columns
+        }
+        for name in (
+            "Ativo", "Par", "Fonte do preço", "Fontes atuais", "Atualização", "Frescor", "Frescor das pernas",
+            "Condição observada", "Por que apareceu", "Interpretação", "Conclusão", "Leitura", "Estado",
+        ):
+            if name in df.columns:
+                column_config[name] = st.column_config.TextColumn(width="medium")
+        for name in ("Condição observada", "Por que apareceu", "Interpretação", "Conclusão"):
+            if name in df.columns:
+                column_config[name] = st.column_config.TextColumn(width="large")
+        st.dataframe(
+            styled,
+            column_config=column_config,
+            hide_index=True,
+            use_container_width=True,
+            height=min(470, 72 + len(df) * 38),
+        )
 
     tab1, tab2, tab3, tab4 = st.tabs(["Tendência", "Desvios", "Pares / Spreads", "Volatilidade"])
     with tab1:
-        st.markdown("#### Tendência e momentum · todas as classes")
+        st.subheader("Tendência e momentum")
+        st.caption("Viés definido pelo preço em relação à MA50 e pelo alinhamento entre as médias de 20 e 50 pregões.")
+        momentum_rows = payload.get("momentum", [])
+        up_count = sum(row.get("direction") == "Viés de alta" for row in momentum_rows)
+        down_count = sum(row.get("direction") == "Viés de baixa" for row in momentum_rows)
+        mixed_count = len(momentum_rows) - up_count - down_count
+        strongest = max(momentum_rows, key=lambda row: abs(float(row.get("ret20") or 0)), default=None)
+        strongest_text = (
+            f"Maior movimento em 20 pregões: {strongest['symbol']} ({strongest['ret20']:+.2f}%)."
+            if strongest else "Ainda não há histórico suficiente para classificar ativos."
+        )
+        render_result(
+            f"{up_count} com viés de alta · {down_count} com viés de baixa · {mixed_count} sem alinhamento",
+            strongest_text + " O viés descreve a estrutura observada; não é uma ordem nem um gatilho isolado.",
+        )
         fmt_quant_df(
-            payload.get("momentum", []),
+            momentum_rows,
             ["symbol", "block", "direction", "price", "ret20", "ret60", "ma20", "ma50", "vol20", "history_observations", "quote_freshness", "data_source", "setup"],
             {
                 "symbol": "Ativo", "block": "Classe", "direction": "Estrutura", "price": "Preço atual",
                 "ret20": "Ret. 20d %", "ret60": "Ret. 60d %", "ma20": "MA20", "ma50": "MA50",
-                "vol20": "Vol. anualizada 20d %", "history_observations": "Pregões",
-                "quote_freshness": "Atualização", "data_source": "Fonte do preço", "setup": "Condição observada",
+                "vol20": "Vol. anualizada 20d %", "history_observations": "Amostra (pregões)",
+                "quote_freshness": "Frescor", "data_source": "Fonte do preço", "setup": "Por que apareceu",
             },
+            "Sem histórico suficiente para classificar tendência.",
         )
     with tab2:
-        st.markdown("#### Desvio em relação à média")
-        st.caption("Afastamento da MA20 é uma medida descritiva; não confirma reversão por si só.")
+        st.subheader("Desvios da média")
+        st.caption("A distância padronizada da MA20 aponta esticamento relativo. Ela não confirma reversão nem indica direção futura.")
+        deviation_rows = payload.get("mean_reversion", [])
+        most_stretched = max(deviation_rows, key=lambda row: abs(float(row.get("z20") or 0)), default=None)
+        if most_stretched:
+            deviation_headline = f"{most_stretched['symbol']} tem o maior afastamento: Z {most_stretched['z20']:+.2f}."
+            deviation_detail = f"Leitura: {most_stretched['direction'].lower()}. O filtro lista ativos com |Z| ≥ 1,35; isso mede distância, não uma reversão confirmada."
+        else:
+            deviation_headline = "Nenhum ativo ultrapassou o limiar de desvio desta tela."
+            deviation_detail = "O filtro exige |Z| ≥ 1,35 em relação à MA20; ausência de linha significa que nenhum ativo passou esse corte."
+        render_result(deviation_headline, deviation_detail, "warning" if most_stretched else "info")
         fmt_quant_df(
-            payload.get("mean_reversion", []),
+            deviation_rows,
             ["symbol", "block", "direction", "price", "ma20", "z20", "vol20", "history_observations", "quote_freshness", "data_source", "setup"],
             {
                 "symbol": "Ativo", "block": "Classe", "direction": "Desvio", "price": "Preço atual",
                 "ma20": "MA20", "z20": "Z distância MA20", "vol20": "Vol. anualizada 20d %",
-                "history_observations": "Pregões", "quote_freshness": "Atualização", "data_source": "Fonte do preço",
-                "setup": "Leitura",
+                "history_observations": "Amostra (pregões)", "quote_freshness": "Frescor", "data_source": "Fonte do preço",
+                "setup": "Por que apareceu",
             },
+            "Nenhum ativo está fora do corte de desvio |Z| ≥ 1,35 agora.",
         )
     with tab3:
-        st.markdown("#### Pair trade · S&P 500 × Nasdaq")
+        st.subheader("Pares e spreads")
         pair_trade = payload.get("benchmark_pair_trade", {})
         st.caption(
-            "Spread de log-preços com hedge ratio OLS e teste Engle–Granger. A anomalia de retornos na aba Desvios é outro modelo."
+            "O spread compara os índices após ajuste pelo beta e teste Engle–Granger. A anomalia de retornos da aba Desvios é uma leitura separada."
         )
         if not pair_trade.get("ready"):
-            st.warning(pair_trade.get("reason", "Dados insuficientes para avaliar o par."))
+            render_result("Pair trade indisponível", pair_trade.get("reason", "Dados insuficientes para avaliar o par."))
         else:
             pair_kpis = st.columns(4)
             pair_kpis[0].metric("Estado", pair_trade["state"])
             pair_kpis[1].metric("Z do spread", f"{pair_trade['zscore']:+.2f}")
-            pair_kpis[2].metric("Hedge beta", f"{pair_trade['beta']:.3f}")
-            pair_kpis[3].metric("p-value", f"{pair_trade['p_value']:.4f}")
+            pair_kpis[2].metric("Beta de ajuste", f"{pair_trade['beta']:.3f}")
+            pair_kpis[3].metric("p-value Engle–Granger", f"{pair_trade['p_value']:.4f}")
             if not pair_trade["cointegrated"]:
-                st.info(pair_trade["guidance"])
+                render_result("Relação não validada", pair_trade["guidance"])
             elif pair_trade["direction"] in {"LONG spread", "SHORT spread"}:
-                st.warning(
-                    f"**Hipótese de paper trade: {pair_trade['direction']}** · "
-                    f"Long **{pair_trade['long']}** / short **{pair_trade['short']}**."
+                side_label = "Long spread" if pair_trade["direction"] == "LONG spread" else "Short spread"
+                render_result(
+                    f"Hipótese de par: {side_label}",
+                    f"Long {pair_trade['long']} / short {pair_trade['short']}. {pair_trade['guidance']} "
+                    "É uma hipótese estatística, não uma instrução de execução.",
+                    "warning",
                 )
-                st.markdown(pair_trade["guidance"])
             else:
-                st.info(f"**{pair_trade['state']}** · {pair_trade['guidance']}")
+                render_result(
+                    "Par sem distorção acionável pelo filtro", pair_trade["guidance"] + " A relação histórica não garante convergência futura."
+                )
             st.caption(
                 f"Spread: `{pair_trade['spread_definition']}` · "
-                f"limites candidatos: entrada |Z| ≥ {pair_trade['entry_zscore']:.1f}, "
-                f"saída |Z| ≤ {pair_trade['exit_zscore']:.1f}, "
+                f"cortes do modelo: entrada |Z| ≥ {pair_trade['entry_zscore']:.1f}, "
+                f"zona de saída |Z| ≤ {pair_trade['exit_zscore']:.1f}, "
                 f"invalidação |Z| ≥ {pair_trade['invalidation_zscore']:.1f} · "
-                f"Engle–Granger: p ≤ {pair_trade['coint_limit']:.2f} · "
-                f"{pair_trade['observations']} pregões · {pair_trade['price_mode']}"
+                f"teste p ≤ {pair_trade['coint_limit']:.2f} · "
+                f"{pair_trade['observations']} pregões · preço: {pair_trade['price_mode']}"
             )
             st.caption(
-                f"O beta orienta o nocional relativo das pernas, mas não calcula quantidade de contratos; "
-                "multiplicadores e base dos proxies podem diferir entre instrumentos."
+                f"O beta informa apenas a proporção histórica do spread; não calcula quantidade de contratos. "
+                "Multiplicadores, custos e base dos proxies podem diferir entre instrumentos."
             )
             if pair_trade.get("half_life_days") is not None:
                 st.caption(f"Meia-vida estimada do spread: {pair_trade['half_life_days']:.1f} pregões; estimativa histórica, não prazo prometido de convergência.")
@@ -14897,31 +15005,53 @@ def pagina_watchlist_quant():
                     yaxis={"title": "Z-score do spread", "gridcolor": "#1E293B"},
                 )
                 st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
-        st.markdown("#### Outros pares com cointegração · Engle–Granger")
-        st.caption("Preços ajustados diários do Yahoo, até 252 pregões. Exibe pares com q-value ≤ 10% após correção Benjamini–Hochberg; z-score |1,5| ou maior marca spread esticado. Cointegração histórica não garante reversão futura.")
+        st.markdown("#### Outros pares estatísticos detectados")
+        st.caption("O teste procura relação de longo prazo nos preços diários ajustados e corrige os testes múltiplos por FDR. O q-value ≤ 10% é um filtro estatístico; não garante reversão futura.")
         fmt_quant_df(
             payload.get("cointegration", []),
-            ["pair", "block", "direction", "long", "short", "hedge_ratio", "p_value", "q_value", "zscore", "price_mode", "half_life", "observations", "quote_freshness", "data_source", "setup"],
+            ["pair", "block", "direction", "long", "short", "hedge_ratio", "q_value", "zscore", "half_life", "observations", "quote_freshness", "data_source", "setup"],
             {
                 "pair": "Par", "block": "Classe", "direction": "Leitura", "long": "Long", "short": "Short",
-                "hedge_ratio": "Hedge ratio", "p_value": "p-value", "q_value": "q-value FDR", "zscore": "Z spread",
-                "price_mode": "Modo preço", "half_life": "Meia-vida (dias)", "observations": "Pregões",
-                "quote_freshness": "Atualização", "data_source": "Fontes atuais", "setup": "Estado",
+                "hedge_ratio": "Beta de ajuste", "q_value": "q-value FDR", "zscore": "Z spread",
+                "half_life": "Meia-vida est. (dias)", "observations": "Amostra (pregões)",
+                "quote_freshness": "Frescor das pernas", "data_source": "Fontes atuais", "setup": "Conclusão",
             },
+            "Nenhum par passou os filtros de cointegração e correção FDR nesta atualização.",
         )
     with tab4:
-        st.markdown("#### Regime de volatilidade")
-        st.caption("Classifica compressão/expansão da volatilidade realizada; não atribui direção ao próximo movimento.")
+        st.subheader("Regime de volatilidade")
+        st.caption(
+            "Compara a volatilidade recente com a referência histórica; compressão e expansão não indicam direção do preço. "
+            "Células vazias em medidas de 252 dias indicam histórico insuficiente, não valor zero."
+        )
+        volatility_rows = payload.get("volatility", [])
+        compression_count = sum(str(row.get("regime", "")).casefold().startswith("compress") for row in volatility_rows)
+        expansion_count = sum(str(row.get("regime", "")).casefold().startswith("expans") for row in volatility_rows)
+        largest_change = max(
+            volatility_rows,
+            key=lambda row: abs(float(row.get("vol_ratio") or 1) - 1) if row.get("vol_ratio") is not None else float(row.get("vol20") or 0),
+            default=None,
+        )
+        if volatility_rows:
+            headline = f"{compression_count} em compressão · {expansion_count} em expansão."
+            detail = (
+                f"Maior contraste relativo: {largest_change['symbol']} ({largest_change['regime'].lower()}). "
+                "A leitura descreve o regime de amplitude, não um sinal de compra ou venda."
+            )
+        else:
+            headline = "Nenhum ativo passou os filtros de regime de volatilidade."
+            detail = "A classificação exige histórico e condições mínimas de volatilidade; ausência de linha não significa volatilidade zero."
+        render_result(headline, detail, "warning" if expansion_count else "info")
         fmt_quant_df(
-            payload.get("volatility", []),
-            ["symbol", "block", "regime", "price", "vol20", "vol252", "vol_ratio", "atr14", "atr_pct", "z20", "sigma252", "history_observations", "quote_freshness", "data_source", "setup"],
+            volatility_rows,
+            ["symbol", "block", "regime", "price", "vol20", "vol252", "vol_ratio", "z20", "history_observations", "quote_freshness", "data_source", "setup"],
             {
                 "symbol": "Ativo", "block": "Classe", "regime": "Regime", "price": "Preço atual",
                 "vol20": "Vol. anualizada 20d %", "vol252": "Vol. anualizada 252d %", "vol_ratio": "Razão 20/252",
-                "atr14": "ATR14 diário", "atr_pct": "ATR14 %", "z20": "Z distância MA20", "sigma252": "Desvio 252d",
-                "history_observations": "Pregões", "quote_freshness": "Atualização", "data_source": "Fonte do preço",
-                "setup": "Leitura",
+                "z20": "Z distância MA20", "history_observations": "Amostra (pregões)",
+                "quote_freshness": "Frescor", "data_source": "Fonte do preço", "setup": "Interpretação",
             },
+            "Sem leituras de compressão/expansão com os dados disponíveis.",
         )
     with tab2:
         anomaly = payload.get("return_anomaly", {})
@@ -14957,17 +15087,17 @@ def pagina_watchlist_quant():
             kpi3.metric("Z da divergência", f"{anomaly['zscore']:+.2f}", help="Desvio do retorno relativo ajustado por beta contra a distribuição dos últimos 60 pregões.")
             kpi4.metric("Beta histórico", f"{anomaly['beta']:.2f}")
             if is_anomaly:
-                st.warning(
-                    f"**Anomalia relativa em {anomaly_asset}** · {relative_reading}"
+                render_result(
+                    f"Divergência relativa detectada em {anomaly_asset}",
+                    f"{relative_reading} Hipótese a observar: long {anomaly['long']} / short {anomaly['short']}. "
+                    f"{action_guidance} Isso não confirma cointegração nem prevê alta isolada da perna comprada.",
+                    "warning",
                 )
-                st.markdown(
-                    f"**Hipótese de par:** long **{anomaly['long']}** / short **{anomaly['short']}**. "
-                "É uma hipótese de convergência relativa, não uma relação confirmada nem previsão de alta isolada do ativo comprado."
-                )
-                st.markdown(f"**O que observar:** {action_guidance}")
             else:
-                st.info(f"**{anomaly.get('state', 'Sem distorção relevante')}** · {relative_reading}")
-                st.markdown(f"**O que fazer:** {action_guidance}")
+                render_result(
+                    anomaly.get("state", "Sem distorção relevante"),
+                    f"{relative_reading} {action_guidance}",
+                )
 
             residual_gap = anomaly["residual_pp"] - anomaly["historical_mean_pp"]
             st.caption(
