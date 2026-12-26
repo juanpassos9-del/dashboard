@@ -49,9 +49,6 @@ from execution.fx_intelligence import (
     build_fx_macro_correlation_rows,
     currency_strength_from_pair_returns,
 )
-from execution.oil_intelligence import EIA_SERIES, extract_oil_asset_quotes, fetch_oil_fundamentals
-
-
 # ── Configuração da Página ──────────────────────────────────────────────────
 st.set_page_config(page_title="Terminal TTS | Inteligência", layout="wide")
 
@@ -2775,11 +2772,25 @@ def _get_secret_value(*names: str) -> str:
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def _cached_oil_fundamentals(refresh_nonce: int = 0) -> dict:
+    try:
+        from execution.oil_intelligence import fetch_oil_fundamentals
+    except Exception as exc:
+        return {
+            "status": "error",
+            "source": "EIA WPSR",
+            "series": {},
+            "pressure": {"available": False},
+            "failures": [f"Oil module import: {type(exc).__name__}"],
+        }
     return fetch_oil_fundamentals()
 
 
 def _oil_asset_quotes(global_data: dict | None) -> dict[str, dict]:
-    return extract_oil_asset_quotes(global_data)
+    try:
+        from execution.oil_intelligence import extract_oil_asset_quotes
+        return extract_oil_asset_quotes(global_data)
+    except Exception:
+        return {}
 
 
 def _render_oil_ais_routes(go):
@@ -3112,6 +3123,12 @@ def _render_open_waters_live_routes():
 def pagina_petroleo():
     import plotly.graph_objects as go
 
+    try:
+        from execution.oil_intelligence import EIA_SERIES
+    except Exception as exc:
+        EIA_SERIES = {}
+        st.warning(f"Módulo de fundamentos EIA indisponível nesta sessão ({type(exc).__name__}). As cotações de mercado continuam independentes.")
+
     st.markdown("## 🛢️ Petróleo")
     st.caption("Preço de mercado do dashboard + balanço semanal oficial dos EUA. Fundamentos são contexto, não previsão nem sinal de compra/venda.")
 
@@ -3161,7 +3178,10 @@ def pagina_petroleo():
     main_metrics = ["crude_stocks", "gasoline_stocks", "distillate_stocks", "spr_stocks"]
     metric_cols = st.columns(4)
     for col, key in zip(metric_cols, main_metrics):
-        definition = EIA_SERIES[key]
+        definition = EIA_SERIES.get(key)
+        if definition is None:
+            col.metric(key.replace("_", " ").title(), "Sem dado")
+            continue
         metric = (pressure.get("metrics") or {}).get(key) or {}
         if metric.get("available"):
             latest = float(metric["latest"])

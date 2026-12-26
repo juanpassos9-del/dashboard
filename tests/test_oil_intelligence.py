@@ -1,5 +1,6 @@
 from datetime import date
 from io import BytesIO
+import ast
 from pathlib import Path
 import subprocess
 import sys
@@ -102,6 +103,17 @@ assert callable(fetch_oil_fundamentals)
         capture_output=True,
         text=True,
     )
+
+
+def test_dashboard_defers_oil_module_import_until_oil_data_is_requested():
+    dashboard_path = Path(__file__).resolve().parents[1] / "commercial_dash.py"
+    tree = ast.parse(dashboard_path.read_text(encoding="utf-8"))
+
+    top_level_oil_imports = [
+        node for node in tree.body
+        if isinstance(node, ast.ImportFrom) and node.module == "execution.oil_intelligence"
+    ]
+    assert top_level_oil_imports == []
 
 
 def test_oil_quote_selection_uses_futures_symbols_and_not_etf_proxies():
