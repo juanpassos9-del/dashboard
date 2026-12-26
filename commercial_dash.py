@@ -2701,7 +2701,7 @@ def render_terminal_market_brief(global_data=None, rtd_payload=None):
     rtd_payload = rtd_payload if rtd_payload is not None else fetch_app_state_fast("dados_mercado")
     rtd_audit = audit_rtd_payload(rtd_payload)
     flow_data = fetch_app_state_cached("fluxo_estrangeiro_b3")
-    oil_data = _cached_oil_fundamentals(_get_secret_value("EIA_API_KEY"))
+    oil_data = _cached_oil_fundamentals()
     brief = build_terminal_market_brief(global_data, di_regime, rtd_audit, flow_data, oil_fundamentals=oil_data)
 
     st.markdown("#### LEITURA INTEGRADA DO PREGÃO")
@@ -2774,8 +2774,8 @@ def _get_secret_value(*names: str) -> str:
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def _cached_oil_fundamentals(api_key: str, refresh_nonce: int = 0) -> dict:
-    return fetch_oil_fundamentals(api_key)
+def _cached_oil_fundamentals(refresh_nonce: int = 0) -> dict:
+    return fetch_oil_fundamentals()
 
 
 def _oil_asset_quotes(global_data: dict | None) -> dict[str, dict]:
@@ -3132,7 +3132,6 @@ def pagina_petroleo():
         quote_kind = "WebSocket" if quote.get("is_realtime") else "snapshot/fallback"
         col.caption(f"{quote_kind} · {source} · {quote.get('source_timestamp') or 'horário não informado'}")
 
-    api_key = _get_secret_value("EIA_API_KEY")
     if "oil_refresh_nonce" not in st.session_state:
         st.session_state["oil_refresh_nonce"] = 0
     refresh_col, source_col = st.columns([1, 3])
@@ -3140,15 +3139,11 @@ def pagina_petroleo():
         if st.button("↻ Atualizar fundamentos", key="oil_refresh"):
             st.session_state["oil_refresh_nonce"] += 1
     with source_col:
-        st.caption("Balanço semanal EIA · cache de até 1 hora · preço de Brent/WTI vem da camada global já integrada")
+        st.caption("EIA WPSR oficial · arquivo histórico sem chave · atualização semanal · cache de até 1 hora")
+    st.markdown("[Relatório semanal WPSR da EIA](https://www.eia.gov/petroleum/supply/weekly/) · [Arquivo histórico XLSX](https://ir.eia.gov/wpsr/psw02.2.xlsx)")
 
-    if not api_key:
-        st.warning("Os preços Brent/WTI continuam disponíveis acima. Para estoques, produção e demanda implícita, configure `EIA_API_KEY` com a chave gratuita da EIA.")
-        st.markdown("[Solicitar chave gratuita da EIA](https://www.eia.gov/opendata/register.php) · [WPSR e cronograma oficial](https://www.eia.gov/petroleum/supply/weekly/)")
-        fundamentals = {"status": "missing_key", "series": {}, "pressure": {"available": False}}
-    else:
-        with st.spinner("Lendo fundamentos semanais da EIA…"):
-            fundamentals = _cached_oil_fundamentals(api_key, int(st.session_state["oil_refresh_nonce"]))
+    with st.spinner("Lendo fundamentos semanais oficiais da EIA…"):
+        fundamentals = _cached_oil_fundamentals(int(st.session_state["oil_refresh_nonce"]))
 
     pressure = fundamentals.get("pressure") or {}
     if pressure.get("available"):
@@ -3159,7 +3154,7 @@ def pagina_petroleo():
         st.caption("Índice heurístico transparente, não é probabilidade nem recomendação. Não substitui confirmação de preço.")
         if pressure.get("components"):
             st.dataframe(pd.DataFrame(pressure["components"]), use_container_width=True, hide_index=True)
-    elif fundamentals.get("status") not in {"missing_key", "ok"}:
+    elif fundamentals.get("status") == "partial":
         st.warning("A EIA não entregou cobertura suficiente nesta consulta. Nenhum valor foi estimado ou preenchido.")
 
     series_rows = fundamentals.get("series") or {}
@@ -3171,10 +3166,10 @@ def pagina_petroleo():
         if metric.get("available"):
             latest = float(metric["latest"])
             weekly_change = metric.get("weekly_change")
-            col.metric(definition[2], f"{latest:,.0f} mil bbl", f"{weekly_change:+,.0f} mil bbl vs semana anterior" if weekly_change is not None else None)
-            col.caption(f"Semana de {metric.get('latest_period')} · EIA {definition[1]}")
+            col.metric(definition.label, f"{latest:,.0f} mil bbl", f"{weekly_change:+,.0f} mil bbl vs semana anterior" if weekly_change is not None else None)
+            col.caption(f"Semana de {metric.get('latest_period')} · EIA {definition.series_id}")
         else:
-            col.metric(definition[2], "Sem dado")
+            col.metric(definition.label, "Sem dado")
 
     if series_rows:
         stock_fig = go.Figure()
@@ -3184,7 +3179,7 @@ def pagina_petroleo():
                 stock_fig.add_trace(go.Scatter(
                     x=[row["period"] for row in reversed(rows)],
                     y=[row["value"] for row in reversed(rows)],
-                    name=EIA_SERIES[key][2],
+                    name=EIA_SERIES[key].label,
                     mode="lines",
                 ))
         stock_fig.update_layout(
@@ -3202,7 +3197,7 @@ def pagina_petroleo():
                 flow_fig.add_trace(go.Scatter(
                     x=[row["period"] for row in reversed(rows)],
                     y=[row["value"] for row in reversed(rows)],
-                    name=EIA_SERIES[key][2],
+                    name=EIA_SERIES[key].label,
                     mode="lines",
                 ))
         if flow_fig.data:
@@ -3220,21 +3215,21 @@ def pagina_petroleo():
             if not metric.get("available"):
                 continue
             table_rows.append({
-                "Indicador": definition[2], "Último": metric.get("latest"), "Unidade": definition[3],
+                "Indicador": definition.label, "Último": metric.get("latest"), "Unidade": definition.unit,
                 "Semana": metric.get("latest_period"), "Variação semanal": metric.get("weekly_change"),
-                "Desvio sazonal (%)": metric.get("seasonal_deviation_pct"), "Série EIA": definition[1],
+                "Desvio sazonal (%)": metric.get("seasonal_deviation_pct"), "Série EIA": definition.series_id,
             })
         if table_rows:
             with st.expander("Séries, período e detalhes de cálculo", expanded=False):
                 st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
                 st.caption(f"Fonte: {fundamentals.get('source')} · coleta {fundamentals.get('fetched_at') or 'não informada'} · {fundamentals.get('quality_note', '')}")
-    elif api_key and fundamentals.get("status") == "error":
-        st.error("Não foi possível ler a API da EIA agora. Verifique a chave e tente novamente.")
+    elif fundamentals.get("status") == "error":
+        st.error("Não foi possível ler o arquivo público da EIA agora. Os preços Brent/WTI continuam disponíveis.")
         with st.expander("Diagnóstico da fonte"):
             st.write(fundamentals.get("failures", []))
 
     _render_oil_ais_routes(go)
-    st.caption("A agenda do WPSR é semanal, normalmente quarta-feira às 10h30 ET, com ajustes em feriados. A API EIA pode publicar os dados até duas horas após o relatório; não é cotação em tempo real.")
+    st.caption("O WPSR é semanal, normalmente publicado às quartas-feiras, com ajustes em feriados. Fundamentos não são cotações em tempo real.")
 
 
 def _fmt_br_money(value) -> str:

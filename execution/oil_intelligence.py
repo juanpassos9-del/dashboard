@@ -1,26 +1,39 @@
-"""Free, source-attributed oil fundamentals from the EIA Open Data API."""
+"""Free, source-attributed oil fundamentals from the official EIA WPSR bulk file."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from io import BytesIO
 import math
 import statistics
 from typing import Any
 
+from openpyxl import load_workbook
 import requests
 
 
-EIA_API_ROOT = "https://api.eia.gov/v2"
+EIA_WPSR_BULK_URL = "https://ir.eia.gov/wpsr/psw02.2.xlsx"
+EIA_WPSR_SOURCE = "EIA Weekly Petroleum Status Report · arquivo XLSX oficial"
+
+
+@dataclass(frozen=True)
+class EIASeries:
+    series_id: str
+    label: str
+    unit: str
+
+
 EIA_SERIES = {
-    "crude_stocks": ("petroleum/stoc/wstk", "WCESTUS1", "Petróleo bruto comercial (ex-SPR)", "mil barris"),
-    "spr_stocks": ("petroleum/stoc/wstk", "WCSSTUS1", "Reserva Estratégica (SPR)", "mil barris"),
-    "gasoline_stocks": ("petroleum/stoc/wstk", "WGTSTUS1", "Gasolina", "mil barris"),
-    "distillate_stocks": ("petroleum/stoc/wstk", "WDISTUS1", "Destilados", "mil barris"),
-    "crude_production": ("petroleum/sum/sndw", "WCRFPUS2", "Produção de petróleo bruto", "mil barris/dia"),
-    "crude_imports": ("petroleum/sum/sndw", "WCRIMUS2", "Importações de petróleo bruto", "mil barris/dia"),
-    "crude_exports": ("petroleum/sum/sndw", "WCREXUS2", "Exportações de petróleo bruto", "mil barris/dia"),
-    "product_supplied": ("petroleum/sum/sndw", "WRPUPUS2", "Produtos fornecidos (proxy de demanda)", "mil barris/dia"),
-    "refinery_utilization": ("petroleum/pnp/wiup", "WPULEUS3", "Utilização das refinarias", "%"),
+    "crude_stocks": EIASeries("WCESTUS1", "Petróleo bruto comercial (ex-SPR)", "mil barris"),
+    "spr_stocks": EIASeries("WCSSTUS1", "Reserva Estratégica (SPR)", "mil barris"),
+    "gasoline_stocks": EIASeries("WGTSTUS1", "Gasolina", "mil barris"),
+    "distillate_stocks": EIASeries("WDISTUS1", "Destilados", "mil barris"),
+    "crude_production": EIASeries("WCRFPUS2", "Produção de petróleo bruto", "mil barris/dia"),
+    "crude_imports": EIASeries("WCRIMUS2", "Importações de petróleo bruto", "mil barris/dia"),
+    "crude_exports": EIASeries("WCREXUS2", "Exportações de petróleo bruto", "mil barris/dia"),
+    "product_supplied": EIASeries("WRPUPUS2", "Produtos fornecidos (proxy de demanda)", "mil barris/dia"),
+    "refinery_utilization": EIASeries("WPULEUS3", "Utilização das refinarias", "%"),
 }
 
 
@@ -39,38 +52,43 @@ def _finite_number(value: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
-def _request_series(api_key: str, route: str, series_ids: str | list[str], length: int = 520) -> dict[str, list[dict[str, Any]]]:
-    requested_ids = [series_ids] if isinstance(series_ids, str) else list(series_ids)
-    response = requests.get(
-        f"{EIA_API_ROOT}/{route}/data/",
-        params={
-            "api_key": api_key,
-            "frequency": "weekly",
-            "data[0]": "value",
-            "facets[series][]": requested_ids,
-            "sort[0][column]": "period",
-            "sort[0][direction]": "desc",
-            "length": min(max(int(length), 1), 5000),
-        },
-        timeout=15,
-        headers={"User-Agent": "TTS-Dashboard/1.0 (oil fundamentals)"},
-    )
-    response.raise_for_status()
-    body = response.json()
-    rows = ((body.get("response") or {}).get("data") or []) if isinstance(body, dict) else []
-    normalized: dict[str, list[dict[str, Any]]] = {series_id: [] for series_id in requested_ids}
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        period = _parse_period(row.get("period"))
-        value = _finite_number(row.get("value"))
-        series_id = str(row.get("series") or row.get("series_id") or "")
-        if not series_id and len(requested_ids) == 1:
-            series_id = requested_ids[0]
-        if period and value is not None:
-            normalized.setdefault(series_id, []).append({"period": period.isoformat(), "value": value, "units": row.get("units")})
-    for series_rows in normalized.values():
-        series_rows.sort(key=lambda item: item["period"], reverse=True)
+def _read_wpsr_workbook(content: bytes, history_length: int = 520) -> dict[str, list[dict[str, Any]]]:
+    """Read weekly national series from WPSR tabs, excluding the 4-week tabs."""
+    limit = min(max(int(history_length), 1), 5000)
+    wanted = {series.series_id: key for key, series in EIA_SERIES.items()}
+    normalized: dict[str, list[dict[str, Any]]] = {key: [] for key in EIA_SERIES}
+    workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
+    try:
+        for sheet_number in range(1, 12):
+            sheet_name = f"Data {sheet_number}"
+            if sheet_name not in workbook.sheetnames:
+                continue
+            sheet = workbook[sheet_name]
+            header = next(sheet.iter_rows(min_row=2, max_row=2, values_only=True), ())
+            columns = {
+                column_index: wanted[str(value).strip()]
+                for column_index, value in enumerate(header)
+                if str(value).strip() in wanted
+            }
+            if not columns:
+                continue
+            last_column = max(columns) + 1
+            for row in sheet.iter_rows(min_row=4, max_col=last_column, values_only=True):
+                period = _parse_period(row[0] if row else None)
+                if period is None:
+                    continue
+                for column_index, key in columns.items():
+                    if column_index >= len(row):
+                        continue
+                    value = _finite_number(row[column_index])
+                    if value is not None:
+                        normalized[key].append({"period": period.isoformat(), "value": value})
+    finally:
+        workbook.close()
+
+    for rows in normalized.values():
+        rows.sort(key=lambda item: item["period"], reverse=True)
+        del rows[limit:]
     return normalized
 
 
@@ -216,47 +234,46 @@ def build_supply_pressure(series_rows: dict[str, list[dict[str, Any]]]) -> dict[
     return {"available": ready, "score": score, "regime": regime, "components": components, "metrics": metrics}
 
 
-def fetch_oil_fundamentals(api_key: str, history_length: int = 520) -> dict[str, Any]:
-    """Fetch EIA weekly series; partial provider failures stay visible, never filled."""
-    key = (api_key or "").strip()
-    if not key:
+def fetch_oil_fundamentals(history_length: int = 520) -> dict[str, Any]:
+    """Fetch weekly EIA fundamentals from its public bulk XLSX, with no API key."""
+    failures: list[str] = []
+    try:
+        response = requests.get(
+            EIA_WPSR_BULK_URL,
+            timeout=45,
+            headers={"User-Agent": "TTS-Dashboard/1.0 (EIA WPSR bulk data)"},
+        )
+        response.raise_for_status()
+        series_rows = _read_wpsr_workbook(response.content, history_length)
+    except Exception as exc:
         return {
-            "status": "missing_key",
-            "message": "Configure uma chave gratuita da EIA para habilitar fundamentos semanais.",
-            "source": "EIA Open Data API v2",
+            "status": "error",
+            "source": EIA_WPSR_SOURCE,
             "series": {},
-            "fetched_at": None,
+            "pressure": {"available": False},
+            "fetched_at": datetime.now(timezone.utc).isoformat(),
+            "failures": [f"EIA WPSR bulk: {type(exc).__name__}"],
+            "quality_note": "Coleta semanal oficial. Nenhum valor foi estimado ou preenchido.",
         }
 
-    series_rows: dict[str, list[dict[str, Any]]] = {}
-    failures = []
-    route_groups: dict[str, list[tuple[str, str]]] = {}
-    for key_name, (route, series_id, _label, _unit) in EIA_SERIES.items():
-        route_groups.setdefault(route, []).append((key_name, series_id))
-    for route, route_series in route_groups.items():
-        series_ids = [series_id for _key_name, series_id in route_series]
-        try:
-            response_rows = _request_series(key, route, series_ids, history_length)
-            for key_name, series_id in route_series:
-                rows = response_rows.get(series_id) or []
-                if rows:
-                    series_rows[key_name] = rows
-                else:
-                    failures.append(f"{series_id}: sem observações na rota {route}")
-        except Exception as exc:
-            failures.extend(f"{series_id}: {type(exc).__name__}" for series_id in series_ids)
-
+    for key_name, series in EIA_SERIES.items():
+        if not series_rows.get(key_name):
+            failures.append(f"{series.series_id}: sem observações no WPSR XLSX")
     pressure = build_supply_pressure(series_rows)
     latest_periods = [row[0]["period"] for row in series_rows.values() if row]
+    available_series = sum(bool(rows) for rows in series_rows.values())
     return {
-        "status": "ok" if len(series_rows) == len(EIA_SERIES) else "partial" if series_rows else "error",
-        "source": "EIA Open Data API v2",
+        "status": "ok" if available_series == len(EIA_SERIES) else "partial" if available_series else "error",
+        "source": EIA_WPSR_SOURCE,
         "series": series_rows,
-        "series_labels": {key_name: {"label": label, "unit": unit, "series_id": series_id} for key_name, (_route, series_id, label, unit) in EIA_SERIES.items()},
+        "series_labels": {
+            key_name: {"label": series.label, "unit": series.unit, "series_id": series.series_id}
+            for key_name, series in EIA_SERIES.items()
+        },
         "pressure": pressure,
         "latest_period": max(latest_periods) if latest_periods else None,
         "fetched_at": datetime.now(timezone.utc).isoformat(),
         "failures": failures,
-        "quality_note": "Séries semanais; product supplied é proxy de demanda. O score é heurístico e não é sinal operacional.",
+        "quality_note": "Séries semanais oficiais da EIA; product supplied é proxy de demanda. O score é heurístico e não é sinal operacional.",
     }
 

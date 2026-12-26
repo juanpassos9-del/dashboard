@@ -1,9 +1,14 @@
+from datetime import date
+from io import BytesIO
 from unittest.mock import Mock, patch
 
+from openpyxl import Workbook
 import pytest
 
 from execution.oil_intelligence import (
-    _request_series,
+    EIA_SERIES,
+    EIA_WPSR_BULK_URL,
+    _read_wpsr_workbook,
     _series_metrics,
     extract_oil_asset_quotes,
     fetch_oil_fundamentals,
@@ -31,13 +36,46 @@ def test_series_metrics_calculates_weekly_change_and_seasonal_deviation():
     assert metrics["seasonal_z"] is not None
 
 
-def test_fetch_without_eia_key_is_explicit_and_does_not_make_request():
-    with patch("execution.oil_intelligence.requests.get") as request:
-        result = fetch_oil_fundamentals("")
+def _sample_wpsr_workbook() -> bytes:
+    workbook = Workbook()
+    weekly = workbook.active
+    weekly.title = "Data 1"
+    ids = [series.series_id for series in EIA_SERIES.values()]
+    weekly.append(["WPSR Weekly"])
+    weekly.append(["Sourcekey", *ids])
+    weekly.append(["Date", *ids])
+    weekly.append([date(2026, 12, 11), *([100.0] * len(ids))])
+    weekly.append([date(2026, 12, 18), *([110.0] * len(ids))])
 
-    request.assert_not_called()
-    assert result["status"] == "missing_key"
-    assert result["series"] == {}
+    four_week = workbook.create_sheet("Data 12")
+    four_week.append(["WPSR Four Week"])
+    four_week.append(["Sourcekey", ids[0]])
+    four_week.append(["Date", "Four-week average"])
+    four_week.append([date(2026, 12, 18), 999.0])
+
+    output = BytesIO()
+    workbook.save(output)
+    return output.getvalue()
+
+
+def test_wpsr_parser_reads_weekly_history_and_ignores_four_week_tabs():
+    rows = _read_wpsr_workbook(_sample_wpsr_workbook(), history_length=1)
+
+    assert rows["crude_stocks"] == [{"period": "2026-12-18", "value": 110.0}]
+    assert all(len(series_rows) == 1 for series_rows in rows.values())
+
+
+def test_fetch_uses_public_wpsr_bulk_file_without_api_key():
+    response = Mock(content=_sample_wpsr_workbook())
+    with patch("execution.oil_intelligence.requests.get", return_value=response) as request:
+        result = fetch_oil_fundamentals()
+
+    request.assert_called_once()
+    assert request.call_args.args[0] == EIA_WPSR_BULK_URL
+    assert "params" not in request.call_args.kwargs
+    assert result["status"] == "ok"
+    assert result["source"].startswith("EIA Weekly Petroleum Status Report")
+    assert result["series"]["crude_stocks"][0] == {"period": "2026-12-18", "value": 110.0}
 
 
 def test_oil_quote_selection_uses_futures_symbols_and_not_etf_proxies():
@@ -58,21 +96,6 @@ def test_oil_quote_selection_ignores_missing_or_invalid_prices():
         {"symbol": "BZ=F", "price": None},
         {"symbol": "CL=F", "price": float("nan")},
     ]}}) == {}
-
-
-def test_request_series_splits_grouped_eia_rows_by_series_id():
-    response = Mock()
-    response.json.return_value = {"response": {"data": [
-        {"period": "2026-12-18", "series": "WCESTUS1", "value": "422194", "units": "thousand barrels"},
-        {"period": "2026-12-18", "series": "WCSSTUS1", "value": "270458", "units": "thousand barrels"},
-    ]}}
-
-    with patch("execution.oil_intelligence.requests.get", return_value=response) as request:
-        rows = _request_series("test-key", "petroleum/stoc/wstk", ["WCESTUS1", "WCSSTUS1"])
-
-    assert rows["WCESTUS1"][0]["value"] == 422194
-    assert rows["WCSSTUS1"][0]["value"] == 270458
-    request.assert_called_once()
 
 
 def test_terminal_market_brief_includes_weekly_oil_context_when_usable():
