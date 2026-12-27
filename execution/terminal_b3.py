@@ -413,6 +413,182 @@ def build_terminal_b3_report(frames: dict[str, pd.DataFrame]) -> dict[str, Any]:
     }
 
 
+def build_sector_rotation_figure(sectors: list[dict[str, Any]], mode: str = "2d"):
+    """Build a 2D/3D sector map from existing BOVA-relative returns and breadth."""
+    import plotly.graph_objects as go
+
+    if mode not in {"2d", "3d"}:
+        raise ValueError("mode deve ser 2d ou 3d")
+    valid = [
+        row for row in (sectors or [])
+        if _finite(row.get("weekly_relative")) is not None
+        and _finite(row.get("monthly_relative")) is not None
+        and (mode == "2d" or _finite(row.get("weekly_breadth")) is not None)
+    ]
+    figure = go.Figure()
+    regime_colors = {
+        "Força persistente": "#38c995",
+        "Fraqueza persistente": "#f05e68",
+        "Recuperação de curto prazo": "#45b8e8",
+        "Perda de força": "#f0aa46",
+        "Misto": "#a4afbb",
+        "Histórico insuficiente": "#748394",
+    }
+    for regime, color in regime_colors.items():
+        members = [row for row in valid if row.get("regime") == regime]
+        if not members:
+            continue
+        custom = [[
+            row["sector"],
+            f"{float(row['weekly']):+.2f}%" if row.get("weekly") is not None else "—",
+            f"{float(row['monthly']):+.2f}%" if row.get("monthly") is not None else "—",
+            f"{float(row['weekly_relative']):+.2f} p.p.",
+            f"{float(row['monthly_relative']):+.2f} p.p.",
+            f"{float(row['weekly_breadth']):.0f}%" if row.get("weekly_breadth") is not None else "—",
+            str(row.get("observations_5d", 0)),
+            str(row.get("assets", 0)),
+            f"{float(row['weekly_leader_share']):.0f}%" if row.get("weekly_leader_share") is not None else "—",
+        ] for row in members]
+        marker_sizes = [max(11, min(26, 9 + 3 * math.sqrt(max(1, int(row.get("observations_5d") or 1))))) for row in members]
+        common = {
+            "name": regime,
+            "text": [row["sector"] for row in members],
+            "customdata": custom,
+            "marker": {"size": marker_sizes, "color": color, "opacity": 0.9, "line": {"color": "#111820", "width": 1}},
+        }
+        if mode == "3d":
+            figure.add_trace(go.Scatter3d(
+                **common,
+                x=[float(row["monthly_relative"]) for row in members],
+                y=[float(row["weekly_relative"]) for row in members],
+                z=[float(row["weekly_breadth"]) for row in members],
+                mode="markers+text",
+                textposition="top center",
+                hovertemplate=(
+                    "<b>%{customdata[0]}</b><br>Regime: %{fullData.name}<br>"
+                    "Retorno setor · 5p: %{customdata[1]}<br>Retorno setor · 21p: %{customdata[2]}<br>"
+                    "Força vs BOVA · 5p: %{customdata[3]}<br>Força vs BOVA · 21p: %{customdata[4]}<br>"
+                    "Papéis positivos · 5p: %{customdata[5]}<br>Dados válidos: %{customdata[6]}/%{customdata[7]}<br>"
+                    "Concentração top 2: %{customdata[8]}<extra></extra>"
+                ),
+            ))
+        else:
+            figure.add_trace(go.Scatter(
+                **common,
+                x=[float(row["monthly_relative"]) for row in members],
+                y=[float(row["weekly_relative"]) for row in members],
+                mode="markers+text",
+                textposition="top center",
+                hovertemplate=(
+                    "<b>%{customdata[0]}</b><br>Regime: %{fullData.name}<br>"
+                    "Retorno setor · 5p: %{customdata[1]}<br>Retorno setor · 21p: %{customdata[2]}<br>"
+                    "Força vs BOVA · 5p: %{customdata[3]}<br>Força vs BOVA · 21p: %{customdata[4]}<br>"
+                    "Papéis positivos · 5p: %{customdata[5]}<br>Dados válidos: %{customdata[6]}/%{customdata[7]}<br>"
+                    "Concentração top 2: %{customdata[8]}<extra></extra>"
+                ),
+            ))
+
+    figure.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="#0d141b",
+        font={"color": "#dce5ed", "size": 12},
+        height=590 if mode == "3d" else 520,
+        margin={"l": 8, "r": 8, "t": 20, "b": 12},
+        legend={"orientation": "h", "y": 1.02, "x": 0},
+        hoverlabel={"bgcolor": "#111a22", "font": {"color": "#edf3f8"}},
+        uirevision=f"terminal-b3-sector-{mode}",
+    )
+    if mode == "3d":
+        figure.update_layout(scene={
+            "xaxis": {"title": "Força relativa · 21 pregões (p.p. vs BOVA11)", "showbackground": False, "zeroline": True, "zerolinecolor": "#66717c", "gridcolor": "#27323d"},
+            "yaxis": {"title": "Força relativa · 5 pregões (p.p. vs BOVA11)", "showbackground": False, "zeroline": True, "zerolinecolor": "#66717c", "gridcolor": "#27323d"},
+            "zaxis": {"title": "Ações positivas · 5 pregões (%)", "range": [0, 100], "showbackground": False, "gridcolor": "#27323d"},
+            "aspectratio": {"x": 1.2, "y": 1.0, "z": 0.9},
+            "camera": {"eye": {"x": 1.5, "y": 1.55, "z": 1.15}},
+        })
+    else:
+        figure.update_xaxes(
+            title="Força relativa · 21 pregões (p.p. vs BOVA11)",
+            zeroline=True, zerolinecolor="#8793a0", gridcolor="#27323d", ticksuffix=" p.p.",
+        )
+        figure.update_yaxes(
+            title="Força relativa · 5 pregões (p.p. vs BOVA11)",
+            zeroline=True, zerolinecolor="#8793a0", gridcolor="#27323d", ticksuffix=" p.p.",
+        )
+    return figure
+
+
+def build_asset_strength_figure(rows: list[dict[str, Any]]):
+    """Build a 2D asset map; marker area encodes capped latest-volume ratio."""
+    import plotly.graph_objects as go
+
+    valid = [
+        row for row in (rows or [])
+        if _finite(row.get("relative_5d")) is not None and _finite(row.get("relative_21d")) is not None
+    ]
+    figure = go.Figure()
+    trend_colors = {
+        "Alta alinhada": "#35c991",
+        "Baixa alinhada": "#f05e68",
+        "Misto": "#e9aa48",
+        "Histórico insuficiente": "#7e8b98",
+    }
+    class_symbols = {"Ação": "circle", "ETF": "diamond", "BDR": "square"}
+    for asset_class, symbol in class_symbols.items():
+        members = [row for row in valid if row.get("class") == asset_class]
+        if not members:
+            continue
+        ratios = [_finite(row.get("volume_ratio")) for row in members]
+        sizes = [12 + 5 * max(0.5, min(2.5, ratio if ratio is not None else 1.0)) for ratio in ratios]
+        colors = [trend_colors.get(str(row.get("trend") or "Misto"), "#7e8b98") for row in members]
+        custom = [[
+            row.get("symbol", "—"), row.get("name", "—"), row.get("class", "—"), row.get("sector", "—"),
+            f"{float(row['return_5d']):+.2f}%" if row.get("return_5d") is not None else "—",
+            f"{float(row['return_21d']):+.2f}%" if row.get("return_21d") is not None else "—",
+            f"{float(row['relative_5d']):+.2f} p.p.", f"{float(row['relative_21d']):+.2f} p.p.",
+            f"{ratios[index]:.2f}x" if ratios[index] is not None else "sem dado",
+            row.get("volume_signal", "Sem confirmação"), row.get("trend", "Misto"), row.get("date", "—"),
+        ] for index, row in enumerate(members)]
+        figure.add_trace(go.Scatter(
+            x=[float(row["relative_5d"]) for row in members],
+            y=[float(row["relative_21d"]) for row in members],
+            mode="markers",
+            name=asset_class,
+            customdata=custom,
+            marker={"size": sizes, "symbol": symbol, "color": colors, "opacity": 0.88, "line": {"color": "#0b1118", "width": 1}},
+            hovertemplate=(
+                "<b>%{customdata[0]} · %{customdata[1]}</b><br>Classe: %{customdata[2]} · Setor: %{customdata[3]}<br>"
+                "Retorno: 5p %{customdata[4]} · 21p %{customdata[5]}<br>"
+                "Força vs BOVA11: 5p %{customdata[6]} · 21p %{customdata[7]}<br>"
+                "Volume / mediana anterior: %{customdata[8]}<br>Volume: %{customdata[9]}<br>"
+                "Tendência 20/50: %{customdata[10]}<br>Última sessão: %{customdata[11]}<extra></extra>"
+            ),
+        ))
+    for trend, color in trend_colors.items():
+        figure.add_trace(go.Scatter(
+            x=[None], y=[None], mode="markers", name=trend,
+            marker={"size": 9, "color": color, "symbol": "circle"},
+            legendgroup="trend", legendgrouptitle_text="Tendência 20/50", showlegend=True,
+            hoverinfo="skip",
+        ))
+    figure.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="#0d141b",
+        font={"color": "#dce5ed", "size": 12},
+        height=540,
+        margin={"l": 8, "r": 8, "t": 20, "b": 12},
+        hovermode="closest",
+        legend={"orientation": "h", "y": 1.02, "x": 0},
+        hoverlabel={"bgcolor": "#111a22", "font": {"color": "#edf3f8"}},
+        uirevision="terminal-b3-assets-strength",
+    )
+    figure.update_xaxes(title="Força relativa · 5 pregões (p.p. vs BOVA11)", zeroline=True, zerolinecolor="#8793a0", gridcolor="#27323d", ticksuffix=" p.p.")
+    figure.update_yaxes(title="Força relativa · 21 pregões (p.p. vs BOVA11)", zeroline=True, zerolinecolor="#8793a0", gridcolor="#27323d", ticksuffix=" p.p.")
+    return figure
+
+
 def _global_quote(global_data: Any, names: set[str]) -> dict[str, Any] | None:
     if not isinstance(global_data, dict):
         return None

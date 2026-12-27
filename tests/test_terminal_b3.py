@@ -81,6 +81,46 @@ def test_report_adds_aligned_trend_and_volume_confirmation(monkeypatch):
     assert row["volume_signal"] == "Confirma alta"
 
 
+def test_sector_rotation_chart_switches_between_2d_and_3d_with_breadth_axis():
+    sectors = [{
+        "sector": "Bancos",
+        "weekly": 1.2,
+        "monthly": 3.4,
+        "weekly_relative": 0.7,
+        "monthly_relative": 1.1,
+        "weekly_breadth": 75,
+        "observations_5d": 3,
+        "assets": 4,
+        "weekly_leader_share": 62,
+        "regime": "Força persistente",
+    }]
+
+    figure_2d = terminal_b3.build_sector_rotation_figure(sectors, mode="2d")
+    figure_3d = terminal_b3.build_sector_rotation_figure(sectors, mode="3d")
+
+    assert list(figure_2d.data[0].x) == [1.1]
+    assert list(figure_2d.data[0].y) == [0.7]
+    assert list(figure_3d.data[0].z) == [75]
+    assert "21 pregões" in figure_3d.layout.scene.xaxis.title.text
+    assert "5 pregões" in figure_3d.layout.scene.yaxis.title.text
+    assert figure_3d.layout.scene.zaxis.title.text == "Ações positivas · 5 pregões (%)"
+
+
+def test_asset_strength_chart_filters_incomplete_rows_and_caps_volume_bubbles():
+    rows = [
+        {"symbol": "AAA3", "name": "A", "class": "Ação", "sector": "Bancos", "relative_5d": 1, "relative_21d": 2, "return_5d": 1, "return_21d": 2, "volume_ratio": None, "trend": "Alta alinhada"},
+        {"symbol": "BBB11", "name": "B", "class": "ETF", "sector": "Índice", "relative_5d": -1, "relative_21d": -2, "return_5d": -1, "return_21d": -2, "volume_ratio": 8, "trend": "Baixa alinhada"},
+        {"symbol": "MISS", "name": "Sem base", "class": "Ação", "sector": "Bancos", "relative_5d": None, "relative_21d": 1},
+    ]
+
+    figure = terminal_b3.build_asset_strength_figure(rows)
+
+    assert len(figure.data[0].x) == 1
+    assert list(figure.data[0].marker.size) == [17]
+    assert len(figure.data[1].x) == 1
+    assert list(figure.data[1].marker.size) == [24.5]
+
+
 def test_sector_regime_and_winner_concentration_are_reported(monkeypatch):
     monkeypatch.setattr(terminal_b3, "ASSET_UNIVERSE", [
         {"symbol": "AAA3", "ticker": "AAA3.SA", "name": "A", "class": "Ação", "sector": "Bancos"},

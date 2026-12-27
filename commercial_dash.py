@@ -14589,7 +14589,13 @@ def pagina_gama():
 
 def pagina_terminal_b3():
     """Radar setorial de ações, ETFs e BDRs listados na B3."""
-    from execution.terminal_b3 import ASSET_UNIVERSE, build_macro_context, market_read
+    from execution.terminal_b3 import (
+        ASSET_UNIVERSE,
+        build_asset_strength_figure,
+        build_macro_context,
+        build_sector_rotation_figure,
+        market_read,
+    )
 
     st.title("Terminal B3")
     st.caption("Ações, ETFs e BDRs negociados na B3 · desempenho por pregões, força relativa e amplitude de mercado")
@@ -14789,60 +14795,75 @@ def pagina_terminal_b3():
     asset_rows = report.get("rows") or []
     if sector_rows:
         st.markdown("### Rotação setorial")
-        rotation_controls = st.columns([1, 1, 2])
-        rotation_period = rotation_controls[0].radio(
-            "Janela de desempenho", ["5 pregões", "21 pregões"], horizontal=True,
-            key="terminal_b3_rotation_period",
+        rotation_view = st.radio(
+            "Visualização da rotação", ["Mapa 2D", "Mapa 3D"], horizontal=True,
+            key="terminal_b3_rotation_view",
         )
-        rotation_sort = rotation_controls[1].selectbox(
-            "Ordenar por", ["Retorno", "Força vs BOVA11", "Amplitude"],
-            key="terminal_b3_rotation_sort",
-        )
-        period_key = "weekly" if rotation_period == "5 pregões" else "monthly"
-        relative_key = "weekly_relative" if period_key == "weekly" else "monthly_relative"
-        breadth_key = "weekly_breadth" if period_key == "weekly" else "monthly_breadth"
-        leader_key = "weekly_leader_share" if period_key == "weekly" else "monthly_leader_share"
-        sort_key = {"Retorno": period_key, "Força vs BOVA11": relative_key, "Amplitude": breadth_key}[rotation_sort]
-        visible_sectors = sorted(
-            sector_rows,
-            key=lambda row: row.get(sort_key) if row.get(sort_key) is not None else -float("inf"),
-            reverse=True,
-        )
-        max_abs_return = max((abs(row[period_key]) for row in visible_sectors if row.get(period_key) is not None), default=1) or 1
-        for row in visible_sectors:
-            value = row.get(period_key)
-            breadth = row.get(breadth_key)
-            relative = row.get(relative_key)
-            concentration = row.get(leader_key)
-            with st.container(border=True):
-                name_col, chart_col, stats_col = st.columns([1.25, 2.5, 2])
-                name_col.markdown(f"**{row['sector']}**")
-                name_col.caption(f"{row['observations_5d' if period_key == 'weekly' else 'observations_21d']}/{row['assets']} papéis · {row['regime']}")
-                if value is None:
-                    chart_col.caption("Retorno indisponível")
-                else:
-                    width = min(100.0, abs(value) / max_abs_return * 100)
-                    left_width = width if value < 0 else 0
-                    right_width = width if value > 0 else 0
-                    color = "#54a8ff" if value >= 0 else "#ff6268"
-                    chart_col.markdown(
-                        f'<div style="display:grid;grid-template-columns:1fr 2px 1fr;align-items:center;min-height:26px;">'
-                        f'<div style="display:flex;justify-content:flex-end;height:10px;"><div style="width:{left_width:.1f}%;background:{color};border-radius:4px 0 0 4px;"></div></div>'
-                        f'<div style="height:20px;background:#77818e;"></div>'
-                        f'<div style="display:flex;justify-content:flex-start;height:10px;"><div style="width:{right_width:.1f}%;background:{color};border-radius:0 4px 4px 0;"></div></div>'
-                        f'</div><div style="text-align:center;font-size:0.8rem;color:{color};font-weight:600;">{value:+.2f}% · {rotation_period}</div>',
-                        unsafe_allow_html=True,
+        rotation_mode = "3d" if rotation_view == "Mapa 3D" else "2d"
+        rotation_figure = build_sector_rotation_figure(sector_rows, mode=rotation_mode)
+        if rotation_figure.data:
+            st.plotly_chart(
+                rotation_figure, use_container_width=True,
+                config={"displaylogo": False, "responsive": True},
+                key=f"terminal_b3_sector_rotation_{rotation_mode}",
+            )
+        else:
+            st.info("A cobertura atual não permite posicionar setores no mapa.")
+        st.caption("Cada ponto é um setor. Os eixos mostram a força relativa contra BOVA11 em 21 e 5 pregões; no 3D, a altura mostra a amplitude semanal. Cor representa o regime e tamanho, a quantidade de papéis válidos.")
+
+        with st.expander("Barras e valores setoriais", expanded=False):
+            rotation_controls = st.columns([1, 1, 2])
+            rotation_period = rotation_controls[0].radio(
+                "Janela de desempenho", ["5 pregões", "21 pregões"], horizontal=True,
+                key="terminal_b3_rotation_period",
+            )
+            rotation_sort = rotation_controls[1].selectbox(
+                "Ordenar por", ["Retorno", "Força vs BOVA11", "Amplitude"],
+                key="terminal_b3_rotation_sort",
+            )
+            period_key = "weekly" if rotation_period == "5 pregões" else "monthly"
+            relative_key = "weekly_relative" if period_key == "weekly" else "monthly_relative"
+            breadth_key = "weekly_breadth" if period_key == "weekly" else "monthly_breadth"
+            leader_key = "weekly_leader_share" if period_key == "weekly" else "monthly_leader_share"
+            sort_key = {"Retorno": period_key, "Força vs BOVA11": relative_key, "Amplitude": breadth_key}[rotation_sort]
+            visible_sectors = sorted(
+                sector_rows,
+                key=lambda row: row.get(sort_key) if row.get(sort_key) is not None else -float("inf"),
+                reverse=True,
+            )
+            max_abs_return = max((abs(row[period_key]) for row in visible_sectors if row.get(period_key) is not None), default=1) or 1
+            for row in visible_sectors:
+                value = row.get(period_key)
+                breadth = row.get(breadth_key)
+                relative = row.get(relative_key)
+                concentration = row.get(leader_key)
+                with st.container(border=True):
+                    name_col, chart_col, stats_col = st.columns([1.25, 2.5, 2])
+                    name_col.markdown(f"**{row['sector']}**")
+                    name_col.caption(f"{row['observations_5d' if period_key == 'weekly' else 'observations_21d']}/{row['assets']} papéis · {row['regime']}")
+                    if value is None:
+                        chart_col.caption("Retorno indisponível")
+                    else:
+                        width = min(100.0, abs(value) / max_abs_return * 100)
+                        left_width = width if value < 0 else 0
+                        right_width = width if value > 0 else 0
+                        color = "#54a8ff" if value >= 0 else "#ff6268"
+                        chart_col.markdown(
+                            f'<div style="display:grid;grid-template-columns:1fr 2px 1fr;align-items:center;min-height:26px;">'
+                            f'<div style="display:flex;justify-content:flex-end;height:10px;"><div style="width:{left_width:.1f}%;background:{color};border-radius:4px 0 0 4px;"></div></div>'
+                            f'<div style="height:20px;background:#77818e;"></div>'
+                            f'<div style="display:flex;justify-content:flex-start;height:10px;"><div style="width:{right_width:.1f}%;background:{color};border-radius:0 4px 4px 0;"></div></div>'
+                            f'</div><div style="text-align:center;font-size:0.8rem;color:{color};font-weight:600;">{value:+.2f}% · {rotation_period}</div>',
+                            unsafe_allow_html=True,
+                        )
+                    stats_col.markdown(f"Amplitude **{breadth:.0f}%**" if breadth is not None else "Amplitude **—**")
+                    stats_col.caption(
+                        f"vs BOVA11 {relative:+.2f} p.p. · concentração top 2 {concentration:.0f}%"
+                        if relative is not None and concentration is not None
+                        else f"vs BOVA11 {relative:+.2f} p.p." if relative is not None
+                        else "Força relativa ou concentração indisponível"
                     )
-                stats_col.markdown(
-                    f"Amplitude **{breadth:.0f}%**" if breadth is not None else "Amplitude **—**"
-                )
-                stats_col.caption(
-                    f"vs BOVA11 {relative:+.2f} p.p. · concentração top 2 {concentration:.0f}%"
-                    if relative is not None and concentration is not None
-                    else f"vs BOVA11 {relative:+.2f} p.p." if relative is not None
-                    else "Força relativa ou concentração indisponível"
-                )
-        st.caption("Retorno é média simples das ações classificadas no setor. Barras são normalizadas dentro da janela selecionada; amplitude indica a parcela de ações positivas, e concentração mede quanto os dois maiores ganhos representam dos ganhos positivos.")
+            st.caption("Retorno é média simples das ações classificadas no setor. Amplitude indica a parcela de ações positivas; concentração top 2 mede quanto os dois maiores ganhos representam dos ganhos positivos.")
 
     st.markdown("### Destaques por ativo")
     filter_cols = st.columns(2)
@@ -14851,6 +14872,22 @@ def pagina_terminal_b3():
     selected_class = filter_cols[0].selectbox("Classe", classes, key="terminal_b3_class")
     selected_sector = filter_cols[1].selectbox("Setor / tema", sectors, key="terminal_b3_sector")
     filtered = [row for row in asset_rows if (selected_class == "Todas as classes" or row["class"] == selected_class) and (selected_sector == "Todos os setores" or row["sector"] == selected_sector)]
+
+    st.markdown("#### Mapa de força por ativo")
+    valid_asset_points = [
+        row for row in filtered
+        if row.get("relative_5d") is not None and row.get("relative_21d") is not None
+    ]
+    if valid_asset_points:
+        asset_figure = build_asset_strength_figure(filtered)
+        st.plotly_chart(
+            asset_figure, use_container_width=True,
+            config={"displaylogo": False, "responsive": True},
+            key="terminal_b3_asset_strength_map",
+        )
+        st.caption("Cor = tendência pelas médias 20/50; formato = classe. O tamanho representa volume da última sessão contra a mediana anterior de 20 pregões, limitado entre 0,5x e 2,5x. Pontos sem volume usam tamanho neutro.")
+    else:
+        st.info("A seleção atual ainda não tem retornos relativos de 5 e 21 pregões suficientes para o mapa.")
 
     def render_b3_rank(period: str, label: str):
         valid = [row for row in filtered if row.get(period) is not None]
