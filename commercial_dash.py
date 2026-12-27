@@ -7439,9 +7439,12 @@ def render_yield_curve_regime_panel():
     )
 
 
-def render_koyfin_embed(koyfin_url, title="Koyfin Embed | Macro View"):
+def render_koyfin_embed(koyfin_url, title="Koyfin Embed | Macro View", *, height=470):
     """Renderiza um iframe compartilhado do Koyfin como bloco visual isolado."""
-    embed_html = """
+    height = max(320, int(height))
+    frame_height = height - 50
+    embed_html = (
+        """
         <style>
             html, body {
                 margin: 0;
@@ -7458,7 +7461,7 @@ def render_koyfin_embed(koyfin_url, title="Koyfin Embed | Macro View"):
                 color: #E5E7EB;
                 box-shadow: 0 10px 28px rgba(0,0,0,0.22);
                 box-sizing: border-box;
-                height: 470px;
+                height: __CARD_HEIGHT__px;
             }
             .koyfin-embed-title {
                 color: #93A4B8;
@@ -7469,7 +7472,7 @@ def render_koyfin_embed(koyfin_url, title="Koyfin Embed | Macro View"):
             }
             .koyfin-frame {
                 width: 100%;
-                height: 420px;
+                height: __FRAME_HEIGHT__px;
                 border: 0;
                 border-radius: 6px;
                 background: #05070c;
@@ -7479,10 +7482,14 @@ def render_koyfin_embed(koyfin_url, title="Koyfin Embed | Macro View"):
             <div class="koyfin-embed-title">__KOYFIN_TITLE__</div>
             <iframe class="koyfin-frame" src="__KOYFIN_URL__" frameborder="0" loading="lazy"></iframe>
         </section>
-        """.replace("__KOYFIN_URL__", koyfin_url).replace("__KOYFIN_TITLE__", html.escape(title))
+        """.replace("__KOYFIN_URL__", koyfin_url)
+        .replace("__KOYFIN_TITLE__", html.escape(title))
+        .replace("__CARD_HEIGHT__", str(height))
+        .replace("__FRAME_HEIGHT__", str(frame_height))
+    )
     components.html(
         embed_html,
-        height=470,
+        height=height,
         scrolling=False,
     )
 
@@ -7495,11 +7502,12 @@ def render_koyfin_terminal_global_embed():
     )
 
 
-def render_koyfin_terminal_trading_embed():
+def render_koyfin_terminal_trading_embed(*, title="Koyfin Embed | Regime de Juros", height=470):
     """Embed compartilhado do Koyfin ao lado do Regime de Juros."""
     render_koyfin_embed(
         "https://app.koyfin.com/share/67d3b6e906/simple",
-        "Koyfin Embed | Regime de Juros",
+        title,
+        height=height,
     )
 
 
@@ -13681,13 +13689,10 @@ def pagina_resumo():
     with yield_curve_col:
         st.markdown("#### Curva de juros americana")
         render_yield_curve_regime_panel()
-        render_koyfin_terminal_trading_embed()
 
     st.markdown("### Curva de juros DI brasileira · 3D")
     di_summary = summarize_di_curve(extract_di_contracts(global_data))
-    if not di_summary["contracts"]:
-        st.info("A curva DI ainda não está disponível no snapshot compartilhado. Atualize o Resumo quando a coleta de DI estiver ativa.")
-    else:
+    if di_summary["contracts"]:
         di_metrics = st.columns(4)
         di_metrics[0].metric("Contratos DI", di_summary["count"])
         di_metrics[1].metric(
@@ -13703,32 +13708,40 @@ def pagina_resumo():
             f"{di_summary['spread_pp']:+.3f} p.p." if di_summary["spread_pp"] is not None else "—",
             di_summary["shape"],
         )
-        di_figure = build_di_stacked_ring_figure(di_summary["contracts"])
-        st.plotly_chart(
-            di_figure,
-            use_container_width=True,
-            config={"displaylogo": False, "responsive": True, "scrollZoom": True},
-            key="resumo_di_stacked_disc_curve",
-        )
-        if di_summary["spread_pp"] is None:
-            st.warning(
-                f"A pilha mostra {di_summary['count']} contratos, mas só {di_summary['fresh_count']} têm idade classificada como fresca; "
-                "não classifico a inclinação usando preços atrasados ou sem timestamp."
-            )
+
+    di_curve_col, di_koyfin_col = st.columns([1.2, 1], gap="medium")
+    with di_curve_col:
+        if not di_summary["contracts"]:
+            st.info("A curva DI ainda não está disponível no snapshot compartilhado. Atualize o Resumo quando a coleta de DI estiver ativa.")
         else:
-            st.write(
-                f"**{di_summary['shape']}:** os vencimentos longos estão "
-                f"{abs(di_summary['spread_pp']):.3f} p.p. "
-                f"{'acima' if di_summary['spread_pp'] > 0 else 'abaixo' if di_summary['spread_pp'] < 0 else 'próximos'} "
-                "do DI curto na amostra fresca."
+            di_figure = build_di_stacked_ring_figure(di_summary["contracts"])
+            st.plotly_chart(
+                di_figure,
+                use_container_width=True,
+                config={"displaylogo": False, "responsive": True, "scrollZoom": True},
+                key="resumo_di_stacked_disc_curve",
             )
-        st.caption(
-            f"Anéis ocos completos: raio cresce com o prazo e altura corresponde à taxa DI. Cor: curto até 1 ano, médio de 1–3 anos, longo acima de 3 anos; "
-            f"tonalidade progride dentro de cada faixa. Frescos: {di_summary['fresh_count']} · "
-            f"atrasados: {di_summary['stale_count']} · idade desconhecida: {di_summary['unknown_count']}. "
-            "A forma ascendente/plana/invertida usa a diferença entre os extremos frescos, com faixa neutra de ±0,15 p.p. "
-            "São contratos futuros DI, não uma previsão nem uma recomendação; o gráfico usa observações disponíveis, sem preencher vencimentos ausentes."
-        )
+            if di_summary["spread_pp"] is None:
+                st.warning(
+                    f"A pilha mostra {di_summary['count']} contratos, mas só {di_summary['fresh_count']} têm idade classificada como fresca; "
+                    "não classifico a inclinação usando preços atrasados ou sem timestamp."
+                )
+            else:
+                st.write(
+                    f"**{di_summary['shape']}:** os vencimentos longos estão "
+                    f"{abs(di_summary['spread_pp']):.3f} p.p. "
+                    f"{'acima' if di_summary['spread_pp'] > 0 else 'abaixo' if di_summary['spread_pp'] < 0 else 'próximos'} "
+                    "do DI curto na amostra fresca."
+                )
+            st.caption(
+                f"Anéis ocos completos: raio cresce com o prazo e altura corresponde à taxa DI. Cor: curto até 1 ano, médio de 1–3 anos, longo acima de 3 anos; "
+                f"tonalidade progride dentro de cada faixa. Frescos: {di_summary['fresh_count']} · "
+                f"atrasados: {di_summary['stale_count']} · idade desconhecida: {di_summary['unknown_count']}. "
+                "A forma ascendente/plana/invertida usa a diferença entre os extremos frescos, com faixa neutra de ±0,15 p.p. "
+                "São contratos futuros DI, não uma previsão nem uma recomendação; o gráfico usa observações disponíveis, sem preencher vencimentos ausentes."
+            )
+    with di_koyfin_col:
+        render_koyfin_terminal_trading_embed(title="Curva de juros brasileira · Koyfin", height=670)
 
     _render_resumo_executive_summary(
         global_data,
