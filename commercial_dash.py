@@ -2825,6 +2825,35 @@ def _oil_series_field(definition, field: str, legacy_index: int, default: str = 
     return default
 
 
+_OIL_QUANT_UI_CSS = """
+<style>
+.oil-q-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:14px 0 12px}
+.oil-q-tile{min-width:0;background:#10171e;border:1px solid #293540;border-radius:6px;padding:10px 12px}
+.oil-q-label{font-size:11px;line-height:1.35;color:#9aa9b7;margin-bottom:5px}
+.oil-q-value{font-size:17px;line-height:1.25;font-weight:650;color:#edf3f8;overflow-wrap:anywhere}
+.oil-q-detail{font-size:11px;line-height:1.4;color:#97a6b4;margin-top:5px;overflow-wrap:anywhere}
+.oil-q-scale{margin:14px 2px 16px}
+.oil-q-track{position:relative;height:7px;border-radius:5px;background:linear-gradient(90deg,#77343a 0%,#303942 42%,#303942 58%,#23684c 100%)}
+.oil-q-marker{position:absolute;top:-4px;width:3px;height:15px;background:#f5f7fa;border:1px solid #111820;border-radius:2px;transform:translateX(-50%)}
+.oil-q-scale-labels{display:flex;justify-content:space-between;gap:8px;font-size:10px;color:#9aa9b7;margin-top:6px}
+.oil-q-factor-list{border:1px solid #293540;border-radius:6px;overflow:hidden;background:#0e141a}
+.oil-q-factor-head,.oil-q-factor{display:grid;grid-template-columns:minmax(0,1.35fr) 72px 90px minmax(0,1.35fr);gap:10px;align-items:center;padding:9px 12px}
+.oil-q-factor-head{background:#151e26;color:#96a6b5;font-size:10px;text-transform:uppercase;border-bottom:1px solid #293540}
+.oil-q-factor{border-bottom:1px solid #202a33;font-size:12px;color:#dbe4ec;line-height:1.35}
+.oil-q-factor:last-child{border-bottom:0}
+.oil-q-factor-name{font-weight:550;overflow-wrap:anywhere}
+.oil-q-points{font-variant-numeric:tabular-nums;font-weight:650;text-align:right}
+.oil-q-direction{font-size:11px;font-weight:650}
+.oil-q-basis{font-size:11px;color:#a8b5c0;overflow-wrap:anywhere}
+.oil-q-bull{color:#54d6a0}.oil-q-bear{color:#ff777c}.oil-q-neutral{color:#b5c1cb}
+.oil-q-confirm{margin-top:10px;padding:10px 12px;border-left:2px solid #5d8298;background:#111a21;border-radius:0 5px 5px 0;color:#d7e0e7;font-size:12px;line-height:1.45}
+.oil-q-confirm-label{color:#90a4b4;font-size:10px;text-transform:uppercase;margin-right:7px}
+.oil-q-note{font-size:11px;line-height:1.5;color:#96a4b0;margin-top:9px}
+@media(max-width:720px){.oil-q-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.oil-q-factor-head{display:none}.oil-q-factor{grid-template-columns:minmax(0,1fr) auto auto;gap:5px 10px;padding:10px}.oil-q-factor-name{grid-column:1}.oil-q-points{grid-column:2}.oil-q-direction{grid-column:3;text-align:right}.oil-q-basis{grid-column:1/-1}}
+</style>
+"""
+
+
 def _render_oil_market_quant(fundamentals: dict, quotes: dict[str, dict]):
     try:
         import importlib
@@ -2856,32 +2885,61 @@ def _render_oil_market_quant(fundamentals: dict, quotes: dict[str, dict]):
 
     reading = build_oil_market_quant(fundamentals, price_context=price_context)
     st.markdown("### Quant · balanço e risco de oferta")
-    st.caption("Viés fundamental semanal; o score não é probabilidade nem recomendação. AIS e preço são validações separadas.")
     score = reading.get("score")
-    score_text = f"{float(score):+.0f} / 100" if score is not None else "---"
-    columns = st.columns([1.4, 0.8, 1, 1.1])
-    columns[0].metric("Viés fundamental", reading.get("label") or "Sem leitura")
-    columns[1].metric("Score", score_text)
-    columns[2].metric("Cobertura", f"{reading.get('confidence_score', 0)} / 100", "cobertura × atualidade")
+    score_value = float(score) if score is not None else None
+    score_text = f"{score_value:+.1f} / 100" if score_value is not None else "Sem score"
+    score_position = max(0.0, min(100.0, (score_value + 100.0) / 2.0)) if score_value is not None else 50.0
+    score_tone = "#54d6a0" if score_value is not None and score_value >= 20 else "#ff777c" if score_value is not None and score_value <= -20 else "#c1ccd5"
+    label = html.escape(str(reading.get("label") or "Sem leitura"))
+    coverage = html.escape(f"{reading.get('confidence_score', 0)} / 100")
+    coverage_detail = html.escape(str(reading.get("confidence_label") or "cobertura e atualidade"))
     eia_period = reading.get("latest_period") or "sem período"
     age_days = reading.get("age_days")
-    age_label = f"{age_days} d · {reading.get('freshness')}" if age_days is not None else reading.get("freshness", "sem data")
-    columns[3].metric("Último WPSR", eia_period, age_label)
-    if score is not None:
-        st.progress(int(max(0, min(100, round((float(score) + 100.0) / 2.0)))), text="Baixista  −100     Neutro  0     Altista  +100")
-
-    st.markdown("**Contribuição dos fundamentos**")
+    freshness_labels = {"fresh": "recente", "aging": "atenção", "stale": "desatualizado", "unknown": "sem data"}
+    freshness = freshness_labels.get(str(reading.get("freshness") or "unknown"), "sem data")
+    age_label = f"{age_days} dias · {freshness}" if age_days is not None else freshness
+    period = html.escape(str(eia_period))
+    age_label = html.escape(age_label)
     components = reading.get("components") or []
     if components:
-        component_frame = pd.DataFrame(components).rename(columns={
-            "driver": "Fator", "points": "Pontos", "direction": "Leitura", "basis": "Base observada",
-        })
-        st.dataframe(component_frame[["Fator", "Pontos", "Leitura", "Base observada"]], use_container_width=True, hide_index=True)
+        factor_rows = []
+        for component in components:
+            points = float(component.get("points") or 0)
+            tone = "bull" if points > 0.5 else "bear" if points < -0.5 else "neutral"
+            direction = html.escape(str(component.get("direction") or "neutra").capitalize())
+            factor_rows.append(
+                "<div class='oil-q-factor'>"
+                f"<div class='oil-q-factor-name'>{html.escape(str(component.get('driver') or 'Fator'))}</div>"
+                f"<div class='oil-q-points oil-q-{tone}'>{points:+.1f}</div>"
+                f"<div class='oil-q-direction oil-q-{tone}'>{direction}</div>"
+                f"<div class='oil-q-basis'>{html.escape(str(component.get('basis') or 'Base não informada'))}</div>"
+                "</div>"
+            )
+        factor_content = "".join(factor_rows)
     else:
-        st.info("Histórico EIA insuficiente para compor o quant.")
-    st.write(f"**Confirmação de preço:** {reading.get('price_confirmation')}")
+        factor_content = "<div class='oil-q-factor'><div class='oil-q-basis'>Histórico EIA insuficiente para compor a leitura.</div></div>"
+    confirmation = html.escape(str(reading.get("price_confirmation") or "Sem confirmação de preço"))
+    method_note = html.escape(str(reading.get("method_note") or ""))
+    st.markdown(_OIL_QUANT_UI_CSS, unsafe_allow_html=True)
+    st.markdown(
+        f"""
+        <div class="oil-q-grid">
+          <div class="oil-q-tile"><div class="oil-q-label">Viés fundamental</div><div class="oil-q-value">{label}</div><div class="oil-q-detail">Leitura semanal do balanço</div></div>
+          <div class="oil-q-tile"><div class="oil-q-label">Score</div><div class="oil-q-value" style="color:{score_tone}">{html.escape(score_text)}</div><div class="oil-q-detail">−100 baixista · 0 neutro · +100 altista</div></div>
+          <div class="oil-q-tile"><div class="oil-q-label">Cobertura e atualidade</div><div class="oil-q-value">{coverage}</div><div class="oil-q-detail">{coverage_detail}</div></div>
+          <div class="oil-q-tile"><div class="oil-q-label">Último WPSR</div><div class="oil-q-value">{period}</div><div class="oil-q-detail">{age_label}</div></div>
+        </div>
+        <div class="oil-q-scale"><div class="oil-q-track"><span class="oil-q-marker" style="left:{score_position:.1f}%"></span></div><div class="oil-q-scale-labels"><span>−100 · baixista</span><span>0 · neutro</span><span>+100 · altista</span></div></div>
+        <div class="oil-q-factor-list">
+          <div class="oil-q-factor-head"><span>Fator observado</span><span style="text-align:right">Pontos</span><span>Leitura</span><span>Base de comparação</span></div>
+          {factor_content}
+        </div>
+        <div class="oil-q-confirm"><span class="oil-q-confirm-label">Confirmação de preço</span>{confirmation}</div>
+        <div class="oil-q-note">{method_note}</div>
+        """,
+        unsafe_allow_html=True,
+    )
     st.markdown("[EIA · WPSR](https://www.eia.gov/petroleum/supply/weekly/)")
-    st.caption(reading.get("method_note") or "")
 
 
 @st.fragment(run_every=15)
@@ -2948,13 +3006,23 @@ def _render_hormuz_continuous_monitor():
     }
 
     st.markdown("### Monitor contínuo · Estreito de Ormuz")
-    st.caption("Amostra AIS atualizada automaticamente a cada 15 s enquanto o painel está ativo. Não é um serviço de rastreamento 24/7 com a página fechada.")
-    columns = st.columns(4)
-    columns[0].metric("Conexão AIS", state_labels.get(monitor.get("collector_state"), "Estado indisponível"))
-    columns[1].metric("Petroleiros observados · 15 min", str(monitor.get("recent_tanker_count", 0)))
-    columns[2].metric("Posições recebidas · 15 min", str(monitor.get("recent_position_count", 0)))
+    st.markdown(_OIL_QUANT_UI_CSS, unsafe_allow_html=True)
+    state = html.escape(state_labels.get(monitor.get("collector_state"), "Estado indisponível"))
+    tankers = html.escape(str(monitor.get("recent_tanker_count", 0)))
+    positions = html.escape(str(monitor.get("recent_position_count", 0)))
     age_seconds = monitor.get("latest_age_seconds")
-    columns[3].metric("Idade do último sinal", f"{age_seconds} s" if age_seconds is not None else "Sem posição")
+    age_text = f"{age_seconds} s" if age_seconds is not None else "Sem posição"
+    st.markdown(
+        f"""
+        <div class="oil-q-grid">
+          <div class="oil-q-tile"><div class="oil-q-label">Conexão AIS</div><div class="oil-q-value">{state}</div><div class="oil-q-detail">Open Waters · stream</div></div>
+          <div class="oil-q-tile"><div class="oil-q-label">Petroleiros · 15 min</div><div class="oil-q-value">{tankers}</div><div class="oil-q-detail">Embarcações distintas observadas</div></div>
+          <div class="oil-q-tile"><div class="oil-q-label">Posições AIS · 15 min</div><div class="oil-q-value">{positions}</div><div class="oil-q-detail">Registros recebidos na amostra</div></div>
+          <div class="oil-q-tile"><div class="oil-q-label">Idade do último sinal</div><div class="oil-q-value">{html.escape(age_text)}</div><div class="oil-q-detail">Atualização automática a cada 15 s</div></div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     if monitor.get("latest_position_at"):
         st.caption(f"Última posição observada no corredor: {monitor['latest_position_at']} · fontes na janela: {monitor.get('source_count', 0)}")
@@ -2968,6 +3036,7 @@ def _render_hormuz_continuous_monitor():
         f"cerca de {hormuz_reference['global_consumption_pct']:.0f}% do consumo global. É contexto histórico, não medição AIS atual. "
         "A amostra de posições pode ser parcial e não informa carga, volume transportado ou bloqueio."
     )
+    st.caption("O monitor atualiza enquanto esta página está ativa; não é um serviço de rastreamento 24/7 com a página fechada.")
 
 
 def _render_oil_ais_routes(go):
