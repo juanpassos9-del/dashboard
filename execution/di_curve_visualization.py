@@ -73,8 +73,8 @@ def summarize_di_curve(contracts: list[dict[str, Any]], *, as_of: date | None = 
 
 
 def _hollow_ring_mesh(rate: float, radius: float, *, segments: int = 48, tube_segments: int = 10):
-    tube_radius = max(0.01, min(0.09, radius * 0.06))
-    vertical_radius = max(0.025, min(0.08, tube_radius * 0.75))
+    tube_radius = max(0.004, min(0.035, radius * 0.025))
+    vertical_radius = max(0.008, min(0.02, tube_radius * 0.5))
     xs: list[float] = []
     ys: list[float] = []
     zs: list[float] = []
@@ -128,7 +128,7 @@ def build_di_stacked_ring_figure(contracts: list[dict[str, Any]], *, as_of: date
         figure.add_trace(go.Mesh3d(
             x=xs, y=ys, z=zs, i=ii, j=jj, k=kk,
             color=_STATUS_COLORS[row["market_status"]],
-            opacity=0.86,
+            opacity=0.76,
             flatshading=False,
             lighting={"ambient": 0.48, "diffuse": 0.78, "specular": 0.75, "roughness": 0.32, "fresnel": 0.22},
             lightposition={"x": 80, "y": -40, "z": 140},
@@ -142,14 +142,14 @@ def build_di_stacked_ring_figure(contracts: list[dict[str, Any]], *, as_of: date
         y=[0.0] * len(rows),
         z=[row["rate"] + curve_lifts[index] for index, row in enumerate(rows)],
         mode="lines",
-        line={"color": "#42f0d1", "width": 5},
+        line={"color": "#42f0d1", "width": 3},
         name="Curva DI · vencimentos observados",
         hoverinfo="skip",
         showlegend=True,
     ))
 
     label_indexes = set()
-    label_count = min(7, len(rows))
+    label_count = min(10, len(rows))
     if label_count == 1:
         label_indexes.add(0)
     else:
@@ -171,9 +171,9 @@ def build_di_stacked_ring_figure(contracts: list[dict[str, Any]], *, as_of: date
         mode="markers+text",
         text=labels,
         textposition="top center",
-        textfont={"size": 9, "color": "#dce8eb"},
+        textfont={"size": 8, "color": "#dce8eb"},
         marker={
-            "size": 4,
+            "size": 4.5,
             "color": [_STATUS_COLORS[row["market_status"]] for row in rows],
             "line": {"color": "#06120f", "width": 0.7},
             "opacity": 1,
@@ -209,7 +209,7 @@ def build_di_stacked_ring_figure(contracts: list[dict[str, Any]], *, as_of: date
         margin={"l": 0, "r": 0, "t": 18, "b": 0},
         legend={"orientation": "h", "y": 1.02, "x": 0.01},
         hoverlabel={"bgcolor": "#111a22", "font": {"color": "#edf3f8"}},
-        uirevision="summary-di-hollow-rings-v2",
+        uirevision="summary-di-hollow-rings-v3",
         scene={
             "xaxis": {"title": "Prazo · raio normalizado", "range": [0, max_radius * 1.18], "showbackground": False, "gridcolor": "#27323d", "zeroline": False},
             "yaxis": {"title": "", "showticklabels": False, "showgrid": False, "zeroline": False, "showbackground": False, "range": [-max_radius * 1.12, max_radius * 1.12]},

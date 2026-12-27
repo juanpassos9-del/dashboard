@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from execution.di_curve_visualization import build_di_stacked_ring_figure, summarize_di_curve
+from execution.di_curve_visualization import _hollow_ring_mesh, build_di_stacked_ring_figure, summarize_di_curve
 
 
 AS_OF = date(2026, 12, 27)
@@ -83,4 +83,11 @@ def test_di_stacked_ring_figure_is_hollow_and_curve_height_tracks_rate():
     assert figure.layout.scene.xaxis.title.text.startswith("Prazo")
     assert figure.layout.scene.zaxis.title.text.startswith("Taxa DI")
     assert all((x * x + y * y) > 0.0001 for x, y in zip(meshes[0].x, meshes[0].y))
+
+
+def test_di_hollow_rings_have_thin_tubes_to_keep_close_tenors_visible():
+    _, _, _, _, _, _, tube_radius, vertical_radius = _hollow_ring_mesh(14.0, 1.0)
+
+    assert tube_radius == pytest.approx(0.025)
+    assert vertical_radius == pytest.approx(0.0125)
 
