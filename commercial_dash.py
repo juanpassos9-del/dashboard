@@ -14620,6 +14620,11 @@ def pagina_gama():
 
 def pagina_terminal_b3():
     """Radar setorial de ações, ETFs e BDRs listados na B3."""
+    from execution.terminal_b3_market_intelligence import (
+        build_dre_intelligence,
+        build_graham_intelligence,
+        interpret_dcf_scenario,
+    )
     from execution.terminal_b3 import (
         ASSET_UNIVERSE,
         build_asset_strength_figure,
@@ -14923,6 +14928,37 @@ def pagina_terminal_b3():
             )
             if selected_screen_row.get("source_note"):
                 st.caption(selected_screen_row["source_note"])
+            dre_read = build_dre_intelligence(screen_rows)
+            if dre_read["leaders"]:
+                st.markdown("#### Inteligência do modelo · DRE")
+                dre_leader = dre_read["leaders"][0]
+                dre_components = " · ".join(
+                    f"{label.lower()} {dre_leader[key]:.1f}"
+                    for label, key in (("Qualidade", "quality_score"), ("Crescimento", "growth_score"), ("Trajetória", "trajectory_score"))
+                    if dre_leader.get(key) is not None
+                ) or "componentes sem cobertura suficiente"
+                st.write(
+                    f"**Destaque do screening: {dre_leader.get('symbol')} · {dre_leader.get('name')}.** "
+                    f"Score {dre_leader.get('score'):.1f}/100 ({dre_components}). "
+                    f"A leitura usa {dre_leader.get('factor_coverage', 0)}/5 fatores e o exercício {dre_leader.get('latest_period') or 'sem data'}."
+                )
+                dre_leader_table = [{
+                    "Posição": index,
+                    "Ativo": row.get("symbol"),
+                    "Empresa": row.get("name"),
+                    "Score": round(row["score"], 1),
+                    "Qualidade": round(row["quality_score"], 1) if row.get("quality_score") is not None else "—",
+                    "Crescimento": round(row["growth_score"], 1) if row.get("growth_score") is not None else "—",
+                    "Trajetória": round(row["trajectory_score"], 1) if row.get("trajectory_score") is not None else "—",
+                    "Fatores": f"{row.get('factor_coverage', 0)}/5",
+                    "Exercício": row.get("latest_period") or "—",
+                } for index, row in enumerate(dre_read["leaders"], start=1)]
+                st.dataframe(pd.DataFrame(dre_leader_table), hide_index=True, use_container_width=True)
+                st.caption(
+                    f"Comparação válida para {dre_read['scored']}/{dre_read['universe']} empresas; "
+                    "o líder é relativo ao universo coberto, não significa melhor empresa em qualquer dimensão. "
+                    "DRE anual pode estar defasada e este ranking não considera preço, dívida ou fluxo de caixa."
+                )
         else:
             st.info("Nenhuma empresa corresponde aos filtros selecionados.")
         st.caption(
@@ -15013,6 +15049,44 @@ def pagina_terminal_b3():
             })
         if valuation_table:
             st.dataframe(pd.DataFrame(valuation_table), hide_index=True, use_container_width=True)
+        graham_read = build_graham_intelligence(valuation_rows)
+        if graham_read["leaders"]:
+            st.markdown("#### Inteligência do modelo · Graham e múltiplos")
+            graham_leader = graham_read["leaders"][0]
+            discount_text = (
+                f"margem matemática de {graham_leader['graham_discount_pct']:+.1f}% até a referência de Graham"
+                if graham_leader.get("graham_discount_pct") is not None
+                else "sem margem de Graham calculável"
+            )
+            st.write(
+                f"**Maior score relativo: {graham_leader.get('symbol')} · {graham_leader.get('name')}.** "
+                f"Score {graham_leader['valuation_score']:.1f}/100; {discount_text}. "
+                "O score combina Graham, P/L e P/VP contra pares disponíveis."
+            )
+            graham_table = [{
+                "Posição": index,
+                "Ativo": row.get("symbol"),
+                "Empresa": row.get("name"),
+                "Score relativo": round(row["valuation_score"], 1),
+                "Margem Graham": f"{row['graham_discount_pct']:+.1f}%" if row.get("graham_discount_pct") is not None else "—",
+                "P/L": round(row["pe"], 2) if row.get("pe") is not None else "—",
+                "P/VP": round(row["pb"], 2) if row.get("pb") is not None else "—",
+                "Setor": row.get("sector"),
+            } for index, row in enumerate(graham_read["leaders"], start=1)]
+            st.dataframe(pd.DataFrame(graham_table), hide_index=True, use_container_width=True)
+            if graham_read["largest_discount"]:
+                discount_leader = graham_read["largest_discount"]
+                st.caption(
+                    f"Maior desconto absoluto para a referência de Graham: {discount_leader.get('symbol')} "
+                    f"({discount_leader['graham_discount_pct']:+.1f}%). Isso não é necessariamente o maior score relativo. "
+                    f"Score calculável em {graham_read['scored']}/{graham_read['universe']} empresas; "
+                    "margem matemática não considera qualidade futura, governança, liquidez ou adequação do modelo ao setor."
+                )
+            else:
+                st.caption(
+                    f"Nenhum ativo coberto está abaixo da referência de Graham. Score calculável em "
+                    f"{graham_read['scored']}/{graham_read['universe']} empresas."
+                )
         st.caption(
             "Graham Number = √(22,5 × LPA × VPA), somente para LPA e VPA positivos. Margem até Graham = 1 − preço/Graham; "
             "positiva indica preço abaixo da referência. Score relativo combina desconto Graham (60%), P/L (20%) e P/VP (20%), "
@@ -15096,6 +15170,11 @@ def pagina_terminal_b3():
         if not dcf_eligible_rows:
             st.info("Ainda não há empresas com histórico de fluxo positivo suficiente para o cenário DCF.")
         else:
+            st.info(
+                "Leitura do DCF: o cenário abaixo é calculado para uma empresa por vez. Ainda não há um líder DCF "
+                "comparável para todo o universo, pois beta, custo de capital, ações em circulação e cotação precisam "
+                "ser validados individualmente para cada papel."
+            )
             dcf_symbols = [row["symbol"] for row in dcf_eligible_rows]
             dcf_names = {row["symbol"]: row.get("name") or row["symbol"] for row in dcf_eligible_rows}
             dcf_selected_symbol = st.selectbox(
@@ -15229,6 +15308,26 @@ def pagina_terminal_b3():
                     })
                 st.markdown("#### Sensibilidade · valor equivalente por ação")
                 st.dataframe(pd.DataFrame(sensitivity_display), hide_index=True, use_container_width=True)
+                dcf_read = interpret_dcf_scenario(
+                    dcf_scenario,
+                    market_price=market_price,
+                    market_date=market_row.get("last_date"),
+                    cost_of_equity_pct=dcf_ke if dcf_rf > 0 else None,
+                    terminal_growth_pct=dcf_terminal_growth,
+                )
+                st.markdown("#### Inteligência do modelo · DCF")
+                st.write(f"**{dcf_selected_symbol} · {dcf_selected.get('name') or dcf_selected_symbol}: {dcf_read['headline']}.** {dcf_read['detail']}")
+                dcf_read_cols = st.columns(3)
+                dcf_read_cols[0].metric(
+                    "Diferença do cenário",
+                    f"{dcf_read['gap_pct']:+.1f}%" if dcf_read["gap_pct"] is not None else "—",
+                )
+                dcf_read_cols[1].markdown(f"**Peso terminal**\n\n{dcf_read['terminal_note']}")
+                dcf_read_cols[2].markdown(f"**Premissas**\n\n{dcf_read['spread_note']}")
+                st.caption(
+                    f"Cotação de comparação: {dcf_read['market_date']}. Leitura condicional às premissas escolhidas; "
+                    "não é alvo validado nem recomendação. Confira a sensibilidade antes de interpretar a diferença."
+                )
                 st.caption(
                     "DCF exploratório: valor presente dos fluxos projetados + valor terminal, descontados pelo custo do capital próprio (CAPM). "
                     "FCF histórico = fluxo operacional − CAPEX; emissões/amortizações de dívida não entram no proxy, portanto dívida líquida é exibida apenas como contexto. "
