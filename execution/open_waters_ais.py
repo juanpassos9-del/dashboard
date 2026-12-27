@@ -13,7 +13,6 @@ from typing import Any
 
 import pandas as pd
 import requests
-import websocket
 
 from execution.oil_ais import tanker_track_segments
 
@@ -302,6 +301,8 @@ class OpenWatersAISCollector:
             while self._active():
                 connection = None
                 try:
+                    import websocket
+
                     if time.monotonic() - last_seed_at >= 65:
                         self._seed_snapshot()
                         last_seed_at = time.monotonic()

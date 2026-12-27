@@ -2827,9 +2827,18 @@ def _oil_series_field(definition, field: str, legacy_index: int, default: str = 
 
 def _render_oil_market_quant(fundamentals: dict, quotes: dict[str, dict]):
     try:
-        from execution.oil_intelligence import build_oil_market_quant
+        import importlib
+
+        oil_module = importlib.import_module("execution.oil_intelligence")
+        build_oil_market_quant = getattr(oil_module, "build_oil_market_quant", None)
+        if not callable(build_oil_market_quant):
+            importlib.invalidate_caches()
+            oil_module = importlib.reload(oil_module)
+            build_oil_market_quant = getattr(oil_module, "build_oil_market_quant", None)
+        if not callable(build_oil_market_quant):
+            raise ImportError("Módulo de inteligência de petróleo ainda sem o quant esperado.")
     except Exception:
-        st.info("Quant de petróleo aguardando a atualização do módulo de inteligência.")
+        st.info("Quant de petróleo indisponível nesta sessão. A leitura semanal de fundamentos permanece abaixo.")
         return
 
     price_context = {}
@@ -2878,16 +2887,59 @@ def _render_oil_market_quant(fundamentals: dict, quotes: dict[str, dict]):
 @st.fragment(run_every=15)
 def _render_hormuz_continuous_monitor():
     try:
-        from execution.oil_intelligence import HORMUZ_REFERENCE
-        from execution.open_waters_ais import get_open_waters_collector, summarize_corridor_activity
+        import importlib
+
+        oil_module = importlib.import_module("execution.oil_intelligence")
+        ais_module = importlib.import_module("execution.open_waters_ais")
+        get_open_waters_collector = getattr(ais_module, "get_open_waters_collector")
+        summarize_corridor_activity = getattr(ais_module, "summarize_corridor_activity", None)
+        open_waters_regions = getattr(ais_module, "OPEN_WATERS_REGIONS")
+        hormuz_reference = getattr(oil_module, "HORMUZ_REFERENCE", {
+            "flow_million_bpd": 20.9,
+            "period": "1H 2025",
+            "global_consumption_pct": 20.0,
+        })
     except Exception as exc:
-        st.info(f"Monitor AIS de Ormuz indisponível nesta sessão ({type(exc).__name__}).")
+        st.info("Monitor AIS de Ormuz indisponível nesta sessão. O restante da página continua funcionando.")
         return
 
     collector = get_open_waters_collector()
     collector.activate()
     points, collector_status = collector.snapshot()
-    monitor = summarize_corridor_activity(points, collector_status, "Estreito de Ormuz", window_minutes=15)
+    if callable(summarize_corridor_activity):
+        monitor = summarize_corridor_activity(points, collector_status, "Estreito de Ormuz", window_minutes=15)
+    else:
+        bounds = open_waters_regions["Estreito de Ormuz"]
+        monitor = {
+            "collector_state": str((collector_status or {}).get("state") or "unknown"),
+            "recent_tanker_count": 0,
+            "recent_position_count": 0,
+            "source_count": 0,
+            "latest_age_seconds": None,
+            "latest_position_at": None,
+            "observed": False,
+        }
+        if points is not None and not points.empty and "timestamp" in points:
+            south, west, north, east = bounds
+            corridor = points.copy()
+            corridor["timestamp"] = pd.to_datetime(corridor["timestamp"], utc=True, errors="coerce")
+            corridor = corridor[
+                corridor["timestamp"].notna()
+                & corridor["latitude"].between(south, north)
+                & corridor["longitude"].between(west, east)
+            ]
+            if not corridor.empty:
+                now = pd.Timestamp.now(tz="UTC")
+                latest = corridor["timestamp"].max()
+                recent = corridor[corridor["timestamp"] >= now - pd.Timedelta(minutes=15)]
+                monitor.update({
+                    "recent_tanker_count": int(recent["mmsi"].astype(str).nunique()) if "mmsi" in recent else 0,
+                    "recent_position_count": int(len(recent)),
+                    "source_count": int(recent["source"].nunique()) if "source" in recent else 0,
+                    "latest_age_seconds": max(0, round((now - latest).total_seconds())),
+                    "latest_position_at": latest.isoformat(),
+                    "observed": bool(not recent.empty),
+                })
     state_labels = {
         "connected": "Stream conectado",
         "connecting": "Conectando",
@@ -2912,8 +2964,8 @@ def _render_hormuz_continuous_monitor():
         st.caption(f"Conexão em recuperação: {collector_status['last_error']}")
 
     st.caption(
-        f"Referência estrutural EIA: {HORMUZ_REFERENCE['flow_million_bpd']:.1f} milhões b/d no {HORMUZ_REFERENCE['period']}, "
-        f"cerca de {HORMUZ_REFERENCE['global_consumption_pct']:.0f}% do consumo global. É contexto histórico, não medição AIS atual. "
+        f"Referência estrutural EIA: {hormuz_reference['flow_million_bpd']:.1f} milhões b/d no {hormuz_reference['period']}, "
+        f"cerca de {hormuz_reference['global_consumption_pct']:.0f}% do consumo global. É contexto histórico, não medição AIS atual. "
         "A amostra de posições pode ser parcial e não informa carga, volume transportado ou bloqueio."
     )
 
