@@ -30,21 +30,27 @@ def build_dre_intelligence(rows: list[dict[str, Any]] | None) -> dict[str, Any]:
 
 
 def build_graham_intelligence(rows: list[dict[str, Any]] | None) -> dict[str, Any]:
-    """Separate the relative-score leader from the largest absolute Graham discount."""
+    """Rank Graham discounts/premiums separately from the peer-relative score."""
     rows = rows or []
     scored = [row for row in rows if _number(row.get("valuation_score")) is not None]
     scored.sort(key=lambda row: (_number(row.get("valuation_score")) or 0.0, str(row.get("symbol") or "")), reverse=True)
-    discounted = [
+    comparable = [
         row for row in rows
-        if _number(row.get("graham_discount_pct")) is not None and _number(row.get("graham_discount_pct")) > 0
+        if _number(row.get("graham_discount_pct")) is not None
     ]
-    discounted.sort(key=lambda row: (_number(row.get("graham_discount_pct")) or 0.0, str(row.get("symbol") or "")), reverse=True)
+    cheaper = [row for row in comparable if _number(row.get("graham_discount_pct")) > 0]
+    cheaper.sort(key=lambda row: (_number(row.get("graham_discount_pct")) or 0.0, str(row.get("symbol") or "")), reverse=True)
+    more_expensive = [row for row in comparable if _number(row.get("graham_discount_pct")) < 0]
+    more_expensive.sort(key=lambda row: (_number(row.get("graham_discount_pct")) or 0.0, str(row.get("symbol") or "")))
     return {
         "leaders": scored[:3],
         "scored": len(scored),
         "universe": len(rows),
-        "largest_discount": discounted[0] if discounted else None,
-        "discounted_count": len(discounted),
+        "cheaper": cheaper[:3],
+        "more_expensive": more_expensive[:3],
+        "formula_coverage": len(comparable),
+        "cheaper_count": len(cheaper),
+        "more_expensive_count": len(more_expensive),
     }
 
 

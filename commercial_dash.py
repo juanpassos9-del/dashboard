@@ -15074,19 +15074,35 @@ def pagina_terminal_b3():
                 "Setor": row.get("sector"),
             } for index, row in enumerate(graham_read["leaders"], start=1)]
             st.dataframe(pd.DataFrame(graham_table), hide_index=True, use_container_width=True)
-            if graham_read["largest_discount"]:
-                discount_leader = graham_read["largest_discount"]
-                st.caption(
-                    f"Maior desconto absoluto para a referência de Graham: {discount_leader.get('symbol')} "
-                    f"({discount_leader['graham_discount_pct']:+.1f}%). Isso não é necessariamente o maior score relativo. "
-                    f"Score calculável em {graham_read['scored']}/{graham_read['universe']} empresas; "
-                    "margem matemática não considera qualidade futura, governança, liquidez ou adequação do modelo ao setor."
-                )
-            else:
-                st.caption(
-                    f"Nenhum ativo coberto está abaixo da referência de Graham. Score calculável em "
-                    f"{graham_read['scored']}/{graham_read['universe']} empresas."
-                )
+            cheap_col, expensive_col = st.columns(2)
+            with cheap_col:
+                st.markdown("**Mais baratos segundo Graham**")
+                if graham_read["cheaper"]:
+                    st.dataframe(pd.DataFrame([{
+                        "Ativo": row.get("symbol"),
+                        "Preço · R$": round(row["price"], 2),
+                        "Graham · R$": round(row["graham_price"], 2),
+                        "Abaixo da referência": f"{row['graham_discount_pct']:+.1f}%",
+                    } for row in graham_read["cheaper"]]), hide_index=True, use_container_width=True)
+                else:
+                    st.caption("Nenhum ativo coberto está abaixo da referência de Graham.")
+            with expensive_col:
+                st.markdown("**Mais caros segundo Graham**")
+                if graham_read["more_expensive"]:
+                    st.dataframe(pd.DataFrame([{
+                        "Ativo": row.get("symbol"),
+                        "Preço · R$": round(row["price"], 2),
+                        "Graham · R$": round(row["graham_price"], 2),
+                        "Acima da referência": f"{abs(row['graham_discount_pct']):.1f}%",
+                    } for row in graham_read["more_expensive"]]), hide_index=True, use_container_width=True)
+                else:
+                    st.caption("Nenhum ativo coberto está acima da referência de Graham.")
+            st.caption(
+                f"A fórmula cobre {graham_read['formula_coverage']}/{graham_read['universe']} ativos; "
+                f"{graham_read['cheaper_count']} estão abaixo e {graham_read['more_expensive_count']} acima da referência. "
+                "O score relativo continua separado: ele compara também P/L e P/VP. A classificação barato/caro vale apenas "
+                "pela fórmula de Graham, não mede qualidade futura nem constitui recomendação."
+            )
         st.caption(
             "Graham Number = √(22,5 × LPA × VPA), somente para LPA e VPA positivos. Margem até Graham = 1 − preço/Graham; "
             "positiva indica preço abaixo da referência. Score relativo combina desconto Graham (60%), P/L (20%) e P/VP (20%), "

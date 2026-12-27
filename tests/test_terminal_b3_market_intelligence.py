@@ -20,16 +20,20 @@ def test_dre_intelligence_ranks_only_scored_rows_with_minimum_coverage():
     assert result["universe"] == 4
 
 
-def test_graham_intelligence_distinguishes_relative_leader_from_largest_discount():
+def test_graham_intelligence_separates_relative_score_from_formula_cheap_and_expensive():
     result = build_graham_intelligence([
-        {"symbol": "AAA3", "valuation_score": 90, "graham_discount_pct": 8},
-        {"symbol": "BBB3", "valuation_score": 80, "graham_discount_pct": 25},
-        {"symbol": "CCC3", "valuation_score": None, "graham_discount_pct": -4},
+        {"symbol": "AAA3", "valuation_score": 90, "graham_discount_pct": 8, "price": 92, "graham_price": 100},
+        {"symbol": "BBB3", "valuation_score": 80, "graham_discount_pct": 25, "price": 75, "graham_price": 100},
+        {"symbol": "CCC3", "valuation_score": None, "graham_discount_pct": -25, "price": 100, "graham_price": 80},
+        {"symbol": "MISS3", "valuation_score": None, "graham_discount_pct": None},
     ])
 
     assert result["leaders"][0]["symbol"] == "AAA3"
-    assert result["largest_discount"]["symbol"] == "BBB3"
-    assert result["discounted_count"] == 2
+    assert [row["symbol"] for row in result["cheaper"]] == ["BBB3", "AAA3"]
+    assert [row["symbol"] for row in result["more_expensive"]] == ["CCC3"]
+    assert result["formula_coverage"] == 3
+    assert result["cheaper_count"] == 2
+    assert result["more_expensive_count"] == 1
 
 
 def test_dcf_interpretation_is_conditional_and_flags_terminal_dependency():
