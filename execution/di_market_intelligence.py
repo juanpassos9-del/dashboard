@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import math
 from typing import Any
 
@@ -33,18 +33,26 @@ def _timestamp(value: Any) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
-def _fresh_rows(contracts: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+def _valid_rows(contracts: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     rows = []
     for item in contracts or []:
-        if not isinstance(item, dict) or item.get("market_status") != "fresh":
+        if not isinstance(item, dict):
             continue
         rate = _finite(item.get("rate"))
         symbol = str(item.get("symbol") or "").strip().upper()
         maturity = str(item.get("maturity_date") or "").strip()
         if rate is None or not symbol or not maturity:
             continue
+        try:
+            maturity = date.fromisoformat(maturity).isoformat()
+        except ValueError:
+            continue
         rows.append({**item, "rate": rate, "symbol": symbol, "maturity_date": maturity})
     return sorted(rows, key=lambda row: (row["maturity_date"], row["symbol"]))
+
+
+def _fresh_rows(contracts: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    return [row for row in _valid_rows(contracts) if row.get("market_status") == "fresh"]
 
 
 def capture_di_curve_snapshot(
@@ -187,33 +195,66 @@ def analyze_di_curve_intelligence(
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
     now = now.astimezone(timezone.utc)
-    rows = _fresh_rows(contracts)
+    valid_rows = _valid_rows(contracts)
+    fresh_rows = [row for row in valid_rows if row.get("market_status") == "fresh"]
+    if len(fresh_rows) >= 2:
+        rows = fresh_rows
+        basis = "fresh" if len(fresh_rows) == len(valid_rows) else "fresh_partial"
+    else:
+        historical_rows = [row for row in valid_rows if row.get("market_status") != "fresh"]
+        rows = historical_rows or fresh_rows
+        if any(row.get("market_status") == "stale" for row in rows):
+            basis = "last_observed"
+        else:
+            basis = "unverified"
+
+    source_times = [
+        parsed for row in rows
+        if (parsed := _timestamp(row.get("source_timestamp"))) is not None
+    ]
+    latest_source_time = max(source_times) if source_times else None
+    oldest_source_time = min(source_times) if source_times else None
     result = {
         "available": bool(rows),
-        "fresh_count": len(rows),
+        "basis": basis,
+        "fresh_count": len(fresh_rows),
+        "observed_count": len(rows),
         "total_count": len(contracts or []),
         "front": _segment(rows[0]) if rows else None,
         "middle": None,
         "long": _segment(rows[-1]) if rows else None,
         "slope_pp": None,
-        "shape": "Dados frescos insuficientes",
+        "shape": "Sem estrutura observável",
         "level_pp": None,
         "curvature_pp": None,
+        "minimum": None,
+        "maximum": None,
+        "latest_source_timestamp": latest_source_time.isoformat() if latest_source_time else None,
+        "latest_quote_age_seconds": max(0.0, (now - latest_source_time).total_seconds()) if latest_source_time else None,
+        "source_time_span_minutes": (latest_source_time - oldest_source_time).total_seconds() / 60 if latest_source_time and oldest_source_time else None,
         "temporal": {
-            "label": "Aguardando dados frescos",
+            "label": "Regime temporal suspenso · sem cotações frescas",
             "slope_change_pp": None,
             "front_change_pp": None,
             "middle_change_pp": None,
             "long_change_pp": None,
             "elapsed_minutes": None,
-            "note": "",
+            "note": "A forma usa os últimos negócios disponíveis; não há base fresca para afirmar steepening ou flattening.",
         },
     }
     if len(rows) < 2:
         return result
 
     front, long = rows[0], rows[-1]
-    middle = rows[len(rows) // 2] if len(rows) >= 3 else None
+    middle = None
+    if len(rows) >= 3:
+        front_date = date.fromisoformat(front["maturity_date"])
+        long_date = date.fromisoformat(long["maturity_date"])
+        midpoint = front_date + (long_date - front_date) / 2
+        middle = min(
+            rows[1:-1],
+            key=lambda row: abs((date.fromisoformat(row["maturity_date"]) - midpoint).days),
+        )
     slope = long["rate"] - front["rate"]
     if slope > SHAPE_THRESHOLD_PP:
         shape = "Ascendente"
@@ -241,6 +282,11 @@ def analyze_di_curve_intelligence(
         "shape": shape,
         "level_pp": sum(representative_rates) / len(representative_rates),
         "curvature_pp": curvature,
-        "temporal": _temporal_reading(front, middle, long, previous_snapshot, now),
+        "minimum": _segment(min(rows, key=lambda row: row["rate"])),
+        "maximum": _segment(max(rows, key=lambda row: row["rate"])),
+        "temporal": (
+            _temporal_reading(fresh_rows[0], fresh_rows[len(fresh_rows) // 2] if len(fresh_rows) >= 3 else None, fresh_rows[-1], previous_snapshot, now)
+            if len(fresh_rows) >= 2 else result["temporal"]
+        ),
     })
     return result

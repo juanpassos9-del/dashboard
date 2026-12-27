@@ -93,13 +93,32 @@ def test_temporal_regime_requires_same_source_and_new_market_timestamps():
     assert unchanged_timestamp["temporal"]["label"] == "Aguardando histórico comparável"
 
 
-def test_stale_quotes_do_not_create_a_curve_reading():
+def test_stale_quotes_allow_last_observed_shape_but_suspend_temporal_regime():
     rows = _current([12.0, 13.0, 14.0])
     for row in rows:
         row["market_status"] = "stale"
 
     result = analyze_di_curve_intelligence(rows, now=NOW)
 
-    assert not result["available"]
-    assert result["shape"] == "Dados frescos insuficientes"
-    assert result["temporal"]["label"] == "Aguardando dados frescos"
+    assert result["available"]
+    assert result["basis"] == "last_observed"
+    assert result["fresh_count"] == 0
+    assert result["observed_count"] == 3
+    assert result["shape"] == "Ascendente"
+    assert result["minimum"]["symbol"] == "DI1F27"
+    assert result["maximum"]["symbol"] == "DI1F29"
+    assert result["temporal"]["label"] == "Regime temporal suspenso · sem cotações frescas"
+
+
+def test_one_fresh_contract_is_not_mixed_into_stale_curve():
+    rows = _current([12.0, 13.0, 14.0])
+    rows[0]["market_status"] = "fresh"
+    rows[1]["market_status"] = "stale"
+    rows[2]["market_status"] = "stale"
+
+    result = analyze_di_curve_intelligence(rows, now=NOW)
+
+    assert result["basis"] == "last_observed"
+    assert result["observed_count"] == 2
+    assert result["front"]["symbol"] == "DI1F28"
+    assert result["temporal"]["slope_change_pp"] is None

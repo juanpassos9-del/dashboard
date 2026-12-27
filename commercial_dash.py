@@ -13658,24 +13658,49 @@ def render_resumo_di_curve_intelligence():
     with st.container(border=True):
         st.markdown("#### Inteligência de mercado · curva DI")
         if not analysis["available"]:
-            st.info("Sem contratos DI frescos suficientes para interpretar a curva agora.")
-            st.caption(f"Contratos frescos: {analysis['fresh_count']} de {analysis['total_count']}. Nenhuma leitura é inferida de cotações atrasadas.")
+            st.info("Ainda não há contratos DI válidos suficientes para descrever a curva.")
+            st.caption(f"Contratos válidos observados: {analysis['observed_count']} de {analysis['total_count']}.")
             return
 
+        is_fresh = analysis["basis"] in {"fresh", "fresh_partial"}
+        if is_fresh:
+            if analysis["basis"] == "fresh_partial":
+                st.warning(
+                    f"Leitura dos {analysis['fresh_count']} contratos frescos; os demais foram excluídos para não misturar cotações antigas."
+                )
+            else:
+                st.success(f"Curva observada com {analysis['fresh_count']} contratos frescos.")
+        else:
+            age_seconds = analysis["latest_quote_age_seconds"]
+            if age_seconds is None:
+                age_label = "idade indisponível"
+            elif age_seconds >= 86400:
+                age_label = f"{age_seconds / 86400:.1f} dias"
+            elif age_seconds >= 3600:
+                age_label = f"{age_seconds / 3600:.1f} horas"
+            else:
+                age_label = f"{age_seconds / 60:.0f} min"
+            latest = analysis["latest_source_timestamp"]
+            latest_label = latest.replace("T", " ").replace("+00:00", " UTC") if latest else "horário não informado"
+            st.warning(
+                f"Última estrutura observada, não cotação ao vivo: {analysis['fresh_count']}/{analysis['total_count']} contratos frescos, "
+                f"insuficientes para uma curva sincronizada. Negócio mais recente informado pela fonte: {latest_label} ({age_label} de idade)."
+            )
+
         metrics = st.columns(4)
-        metrics[0].metric("Formato atual", analysis["shape"])
+        metrics[0].metric("Formato observado" if not is_fresh else "Formato da curva fresca", analysis["shape"])
         metrics[1].metric(
             "Inclinação · longa − curta",
-            f"{analysis['slope_pp']:+.3f} p.p." if analysis["slope_pp"] is not None else "—",
-            help="Diferença entre a taxa do contrato mais longo e a do mais curto; descreve o formato atual, não a mudança temporal.",
+            f"{analysis['slope_pp'] * 100:+.1f} bps" if analysis["slope_pp"] is not None else "—",
+            help="Diferença entre a taxa do contrato mais longo e a do mais curto. Um ponto percentual equivale a 100 bps.",
         )
         metrics[2].metric(
-            "Nível médio observado",
+            "Nível médio da amostra",
             f"{analysis['level_pp']:.3f}%" if analysis["level_pp"] is not None else "—",
         )
         metrics[3].metric(
-            "Curvatura do miolo",
-            f"{analysis['curvature_pp']:+.3f} p.p." if analysis["curvature_pp"] is not None else "—",
+            "Miolo vs. linha das pontas",
+            f"{analysis['curvature_pp'] * 100:+.1f} bps" if analysis["curvature_pp"] is not None else "—",
             help="Desvio do vencimento intermediário observado em relação ao segmento reto entre as pontas curta e longa.",
         )
 
@@ -13699,22 +13724,40 @@ def render_resumo_di_curve_intelligence():
         if middle:
             segments.append(f"miolo {middle['symbol']} {middle['rate']:.3f}%")
         segments.append(f"longa {long['symbol']} {long['rate']:.3f}%")
-        sources = sorted({str(row.get("source") or "fonte não informada") for row in contracts if row.get("market_status") == "fresh"})
-        fresh_ages = [
-            float(row["market_age_seconds"])
-            for row in contracts
-            if row.get("market_status") == "fresh" and row.get("market_age_seconds") is not None
-        ]
-        oldest_age = f"{max(fresh_ages) / 60:.1f} min" if fresh_ages else "idade indisponível"
+        source_statuses = {"fresh"} if is_fresh else {"stale", "unknown", None}
+        source_rows = [row for row in contracts if isinstance(row, dict) and row.get("market_status") in source_statuses]
+        sources = sorted({str(row.get("source") or "fonte não informada") for row in source_rows})
         st.caption(
             " · ".join(segments)
             + f" | {analysis['fresh_count']}/{analysis['total_count']} contratos frescos"
-            + f" | negócio mais antigo: {oldest_age}"
+            + f" | {analysis['observed_count']} usados na leitura"
             + f" | Fonte: {', '.join(sources)}"
         )
+        minimum = analysis["minimum"]
+        maximum = analysis["maximum"]
+        if minimum and maximum:
+            st.write(
+                f"**Leitura da estrutura:** a taxa observada vai de {minimum['rate']:.3f}% em {minimum['symbol']} "
+                f"a {maximum['rate']:.3f}% em {maximum['symbol']}. "
+                f"As pontas deixam a curva {analysis['shape'].lower()} "
+                f"({analysis['slope_pp'] * 100:+.1f} bps longa menos curta)."
+            )
+        if analysis["curvature_pp"] is not None:
+            curve_position = "abaixo" if analysis["curvature_pp"] < 0 else "acima" if analysis["curvature_pp"] > 0 else "sobre"
+            st.write(
+                f"O vértice intermediário fica {abs(analysis['curvature_pp'] * 100):.1f} bps {curve_position} da linha reta entre as pontas. "
+                "Isso descreve a forma observada; não identifica sozinho causa macroeconômica nem direção futura dos juros."
+            )
+        if not is_fresh and analysis["source_time_span_minutes"] is not None:
+            span = analysis["source_time_span_minutes"]
+            st.caption(
+                f"Os horários dos negócios usados cobrem uma janela de aproximadamente {span:.0f} min; "
+                "a curva pode não representar um único instante sincronizado."
+            )
         st.caption(
             "Steepening/flattening compara os mesmos contratos entre snapshots desta sessão e exige novos horários de negócio da mesma fonte. "
-            "Bear/bull descreve alta/queda das taxas, não uma direção garantida para ações. Formato atual não confirma sozinho mudança de regime."
+            "Bear/bull descreve alta/queda das taxas, não uma direção garantida para ações. Sem dois snapshots frescos comparáveis, "
+            "a mudança temporal fica suspensa."
         )
 
 
