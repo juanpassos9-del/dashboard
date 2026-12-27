@@ -13,6 +13,11 @@ _STATUS_COLORS = {
     "stale": "#e6a84b",
     "unknown": "#8995a3",
 }
+_TENOR_PALETTES = {
+    "short": ("Curto · até 1 ano", "#83f2e4", "#008f88", 0.0, 1.0),
+    "medium": ("Médio · 1–3 anos", "#ffd37a", "#b87310", 1.0, 3.0),
+    "long": ("Longo · acima de 3 anos", "#ffaba1", "#c13e60", 3.0, None),
+}
 
 
 def _number(value: Any) -> float | None:
@@ -21,6 +26,27 @@ def _number(value: Any) -> float | None:
         return number if math.isfinite(number) else None
     except (TypeError, ValueError, OverflowError):
         return None
+
+
+def _blend_color(start: str, end: str, fraction: float) -> str:
+    amount = max(0.0, min(1.0, fraction))
+    start_rgb = tuple(int(start[index:index + 2], 16) for index in (1, 3, 5))
+    end_rgb = tuple(int(end[index:index + 2], 16) for index in (1, 3, 5))
+    channels = tuple(round(left + (right - left) * amount) for left, right in zip(start_rgb, end_rgb))
+    return "#" + "".join(f"{channel:02x}" for channel in channels)
+
+
+def _tenor_color(tenor_years: float, max_tenor: float) -> tuple[str, str, str]:
+    if tenor_years <= 1.0:
+        palette = _TENOR_PALETTES["short"]
+    elif tenor_years <= 3.0:
+        palette = _TENOR_PALETTES["medium"]
+    else:
+        palette = _TENOR_PALETTES["long"]
+    label, start, end, lower, configured_upper = palette
+    upper = configured_upper if configured_upper is not None else max(max_tenor, lower + 0.25)
+    fraction = (tenor_years - lower) / max(upper - lower, 0.25)
+    return label, _blend_color(start, end, fraction), _blend_color(start, end, 0.45)
 
 
 def _prepared_contracts(contracts: list[dict[str, Any]], as_of: date) -> list[dict[str, Any]]:
@@ -120,18 +146,32 @@ def build_di_stacked_ring_figure(contracts: list[dict[str, Any]], *, as_of: date
     radii = [0.14 + 0.86 * math.sqrt(max(0.0, tenor / max_tenor)) for tenor in tenors]
     tube_radii = []
     vertical_radii = []
+    legend_colors = {}
 
-    for row, radius in zip(rows, radii):
+    for row, radius, tenor in zip(rows, radii, tenors):
         xs, ys, zs, ii, jj, kk, tube_radius, vertical_radius = _hollow_ring_mesh(row["rate"], radius)
         tube_radii.append(tube_radius)
         vertical_radii.append(vertical_radius)
+        group_label, ring_color, legend_color = _tenor_color(tenor, max_tenor)
+        legend_colors[group_label] = legend_color
         figure.add_trace(go.Mesh3d(
             x=xs, y=ys, z=zs, i=ii, j=jj, k=kk,
-            color=_STATUS_COLORS[row["market_status"]],
-            opacity=0.76,
+            color=ring_color,
+            opacity=0.68,
             flatshading=False,
             lighting={"ambient": 0.48, "diffuse": 0.78, "specular": 0.75, "roughness": 0.32, "fresnel": 0.22},
             lightposition={"x": 80, "y": -40, "z": 140},
+            hoverinfo="skip",
+            showlegend=False,
+        ))
+        angles = [2 * math.pi * segment / 64 for segment in range(65)]
+        figure.add_trace(go.Scatter3d(
+            x=[radius * math.cos(angle) for angle in angles],
+            y=[radius * math.sin(angle) for angle in angles],
+            z=[row["rate"] + vertical_radius * 1.03 for _ in angles],
+            mode="lines",
+            line={"color": ring_color, "width": 2},
+            name=f"Anel completo · {row.get('symbol') or 'DI'}",
             hoverinfo="skip",
             showlegend=False,
         ))
@@ -149,7 +189,7 @@ def build_di_stacked_ring_figure(contracts: list[dict[str, Any]], *, as_of: date
     ))
 
     label_indexes = set()
-    label_count = min(10, len(rows))
+    label_count = min(12, len(rows))
     if label_count == 1:
         label_indexes.add(0)
     else:
@@ -187,6 +227,14 @@ def build_di_stacked_ring_figure(contracts: list[dict[str, Any]], *, as_of: date
         showlegend=False,
     ))
 
+    for label, color in legend_colors.items():
+        figure.add_trace(go.Scatter3d(
+            x=[None], y=[None], z=[None],
+            mode="lines", name=label,
+            line={"color": color, "width": 4},
+            hoverinfo="skip",
+        ))
+
     for status, label in (("fresh", "Fresco"), ("stale", "Atrasado"), ("unknown", "Idade desconhecida")):
         if any(row["market_status"] == status for row in rows):
             figure.add_trace(go.Scatter3d(
@@ -211,12 +259,12 @@ def build_di_stacked_ring_figure(contracts: list[dict[str, Any]], *, as_of: date
         hoverlabel={"bgcolor": "#111a22", "font": {"color": "#edf3f8"}},
         uirevision="summary-di-hollow-rings-v3",
         scene={
-            "xaxis": {"title": "Prazo · raio normalizado", "range": [0, max_radius * 1.18], "showbackground": False, "gridcolor": "#27323d", "zeroline": False},
+            "xaxis": {"title": "Prazo · raio normalizado", "range": [-max_radius * 1.18, max_radius * 1.18], "showbackground": False, "gridcolor": "#27323d", "zeroline": False},
             "yaxis": {"title": "", "showticklabels": False, "showgrid": False, "zeroline": False, "showbackground": False, "range": [-max_radius * 1.12, max_radius * 1.12]},
             "zaxis": {"title": "Taxa DI (% a.a.) · altura do anel", "range": [min_rate - rate_span * 0.18, max_rate + rate_span * 0.18], "showbackground": False, "gridcolor": "#27323d", "zeroline": False},
             "aspectmode": "manual",
             "aspectratio": {"x": 1.35, "y": 1.35, "z": 0.85},
-            "camera": {"eye": {"x": 1.55, "y": 1.85, "z": 1.15}},
+            "camera": {"eye": {"x": 1.35, "y": 1.65, "z": 2.0}},
         },
     )
     return figure

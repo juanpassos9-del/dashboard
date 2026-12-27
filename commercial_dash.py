@@ -13723,8 +13723,8 @@ def pagina_resumo():
                 "do DI curto na amostra fresca."
             )
         st.caption(
-            f"Anéis ocos concêntricos: o raio aumenta com o prazo e a altura de cada anel corresponde à taxa DI; "
-            f"o centro vazado deixa os anéis abaixo visíveis. A linha liga os vencimentos do curto ao longo. Frescos: {di_summary['fresh_count']} · "
+            f"Anéis ocos completos: raio cresce com o prazo e altura corresponde à taxa DI. Cor: curto até 1 ano, médio de 1–3 anos, longo acima de 3 anos; "
+            f"tonalidade progride dentro de cada faixa. Frescos: {di_summary['fresh_count']} · "
             f"atrasados: {di_summary['stale_count']} · idade desconhecida: {di_summary['unknown_count']}. "
             "A forma ascendente/plana/invertida usa a diferença entre os extremos frescos, com faixa neutra de ±0,15 p.p. "
             "São contratos futuros DI, não uma previsão nem uma recomendação; o gráfico usa observações disponíveis, sem preencher vencimentos ausentes."
