@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import re
 from datetime import datetime
@@ -9,6 +10,7 @@ from dotenv import load_dotenv
 from execution.fetch_news import fetch_all_news
 
 from execution.gemini_client import generate_gemini_text
+from execution.market_data_engine import FRESHNESS_LIMITS_SECONDS, quote_age_seconds
 
 load_dotenv()
 
@@ -33,6 +35,7 @@ REPORT_SLOTS = {
         "focus": "fechamento, leitura dos drivers do dia e riscos para a proxima sessao",
     },
 }
+MARKET_REPORT_SCHEMA_VERSION = "operational_v1"
 
 
 def _now_local():
@@ -754,8 +757,8 @@ def generate_market_report(slot=None, force=False):
             return existing
 
     try:
-        local_data = _load_json_file("dados_mercado.json", {})
-        global_data = _load_json_file("mercados_globais.json", {})
+        local_data = _load_app_state_value("dados_mercado", None) or _load_json_file("dados_mercado.json", {})
+        global_data = _load_app_state_value("mercados_globais", None) or _load_json_file("mercados_globais.json", {})
 
         print(f"[*] Coletando noticias para o relatorio {slot}...")
         news = fetch_all_news(max_results=18, max_age_hours=12)
@@ -939,6 +942,19 @@ FORMATO OBRIGATORIO:
 - Diga o que confirmaria ou invalidaria esse vies.
 """
 
+        from execution.market_report_context import build_operational_context, build_prompt, render_local_report
+
+        report_context = build_operational_context(local_data, global_data, calendar_events, now=now)
+        prompt = build_prompt(
+            report_context,
+            slot_meta["label"],
+            date_str,
+            news_context,
+            "\n".join(_calendar_context_lines(calendar_events)),
+            calendar_source,
+            previous_reports,
+        )
+
         ai_errors = []
         has_external_ai_key = any(
             (os.getenv(name) or "").strip()
@@ -951,20 +967,25 @@ FORMATO OBRIGATORIO:
             except Exception as ai_error:
                 ai_errors.append(f"IA indisponivel; usado fallback local: {ai_error}")
                 print(f"[WARN] IAs indisponiveis; gerando Market Report local: {ai_error}")
-                report_text = _generate_local_report_text(
-                    slot_meta,
+                report_text = render_local_report(
+                    report_context,
+                    slot_meta["label"],
                     date_str,
-                    local_data,
-                    global_data,
                     news,
-                    previous_reports,
-                    calendar_events,
+                    _calendar_scenario_lines(calendar_events),
                     calendar_source,
                 )
                 provider = "Local/fallback (IA indisponivel)"
         else:
             print("[*] Gerando Market Report local sem chave de IA externa...")
-            report_text = _generate_local_report_text(slot_meta, date_str, local_data, global_data, news, previous_reports, calendar_events, calendar_source)
+            report_text = render_local_report(
+                report_context,
+                slot_meta["label"],
+                date_str,
+                news,
+                _calendar_scenario_lines(calendar_events),
+                calendar_source,
+            )
             provider = "Local/sem chave IA"
             ai_errors = ["Nenhuma chave GOOGLE_API_KEY/GEMINI_API_KEY/OPENAI_API_KEY encontrada."]
         updated_at = now.strftime("%Y-%m-%d %H:%M:%S")
@@ -978,6 +999,24 @@ FORMATO OBRIGATORIO:
             "calendar_source": calendar_source,
             "fallback_errors": ai_errors,
             "updated_at": updated_at,
+            "schema_version": "operational_v1",
+            "macro_regime": report_context.get("regime"),
+            "regime_basis": report_context.get("regime_basis"),
+            "macro_score": report_context.get("score"),
+            "confidence": report_context.get("confidence"),
+            "coverage_pct": report_context.get("coverage_pct"),
+            "data_quality": report_context.get("data_quality", {}),
+            "market_snapshot_timestamp": report_context.get("market_snapshot_timestamp"),
+            "market_sections": [
+                {
+                    "key": section["key"],
+                    "label": section["label"],
+                    "fresh_count": section["fresh_count"],
+                    "total": section["total"],
+                    "reading": section["reading"],
+                }
+                for section in report_context.get("sections", [])
+            ],
         }
 
         daily_data = _upsert_slot_report(daily_data, report)

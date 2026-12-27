@@ -11407,10 +11407,139 @@ def pagina_terminal():
 
     secao_ia_fragment()
 
+@st.fragment(run_every=300)
+def render_operational_market_report():
+    """Render the single, class-segmented Market Report and its daily history."""
+    daily_data = fetch_app_state("market_report_daily")
+    latest_report = fetch_app_state("market_report")
+    reports = daily_data.get("reports", []) if isinstance(daily_data, dict) else []
+    if not reports and isinstance(latest_report, dict):
+        reports = [latest_report]
+
+    def prime_report_inputs():
+        snapshots = {
+            "mercados_globais.json": get_global_markets_data(),
+            "dados_mercado.json": fetch_app_state_cached("dados_mercado"),
+            "calendario_economico.json": get_calendar_data(),
+        }
+        for path, value in snapshots.items():
+            if not value:
+                continue
+            try:
+                with open(path, "w", encoding="utf-8") as handle:
+                    json.dump(value, handle, ensure_ascii=False, indent=2)
+            except Exception as error:
+                print(f"[WARN] Falha ao preparar {path} para Market Report: {error}")
+
+    if st.button("Atualizar relatório operacional", type="primary", use_container_width=True, key="market_report_refresh_now"):
+        with st.spinner("Validando os dados e redigindo o relatório por mercado..."):
+            try:
+                from execution.market_report import generate_market_report
+
+                try:
+                    for secret_key in ("GOOGLE_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"):
+                        secret_value = st.secrets.get(secret_key, "")
+                        if secret_value:
+                            os.environ[secret_key] = secret_value
+                except Exception:
+                    pass
+
+                prime_report_inputs()
+                generated = generate_market_report(force=True)
+                if not generated:
+                    st.warning("Não foi possível gerar o relatório. O fallback local também falhou; consulte os logs do Streamlit.")
+                else:
+                    st.session_state["market_report_last_generated"] = generated
+                    saved_online = False
+                    sync_warnings = []
+                    if supabase:
+                        for key, paths in {
+                            "market_report": ["market_report.json", "execution/market_report.json"],
+                            "market_report_daily": ["market_report_daily.json", "execution/market_report_daily.json"],
+                        }.items():
+                            for path in paths:
+                                if not os.path.exists(path):
+                                    continue
+                                with open(path, "r", encoding="utf-8") as handle:
+                                    ok, warning = sync_app_state_value(key, json.load(handle))
+                                saved_online = saved_online or ok
+                                if warning:
+                                    sync_warnings.append(f"{key}: {warning}")
+                                break
+                        fetch_app_state_cached.clear()
+                        fetch_app_state_fast.clear()
+                    if sync_warnings:
+                        st.session_state["market_report_sync_warning"] = "Relatório gerado; houve aviso ao salvar: " + " | ".join(sync_warnings[:2])
+                    elif saved_online:
+                        st.session_state["market_report_sync_success"] = "Relatório operacional atualizado e salvo."
+                    else:
+                        st.session_state["market_report_sync_warning"] = "Relatório gerado nesta sessão, mas não foi salvo no histórico online."
+                    st.rerun()
+            except Exception as error:
+                st.error(f"Erro ao atualizar o Market Report: {error}")
+
+    if st.session_state.pop("market_report_sync_success", ""):
+        st.success("Relatório operacional atualizado e salvo.")
+    sync_warning = st.session_state.pop("market_report_sync_warning", "")
+    if sync_warning:
+        st.warning(sync_warning)
+
+    generated = st.session_state.get("market_report_last_generated")
+    if isinstance(generated, dict) and generated not in reports:
+        reports = [*reports, generated]
+    reports = sorted(reports, key=lambda item: (item.get("updated_at") or "", item.get("slot") or ""))
+    if not reports:
+        st.info("Nenhum relatório registrado hoje. Atualize para gerar a primeira leitura operacional.")
+        return
+
+    if len(reports) > 1:
+        labels = [f"{item.get('slot_label', item.get('slot', 'Leitura')).title()} · {item.get('updated_at', 'horário indisponível')}" for item in reports]
+        selected_index = st.selectbox(
+            "Leitura do dia",
+            options=range(len(reports)),
+            index=len(reports) - 1,
+            format_func=lambda index: labels[index],
+            key="market_report_daily_reading_select",
+        )
+        report = reports[selected_index]
+    else:
+        report = reports[-1]
+
+    st.markdown("### Relatório operacional por mercado")
+    st.caption(
+        f"{report.get('slot_label', 'Leitura do dia')} · {report.get('updated_at', 'horário indisponível')} · "
+        f"Redação: {report.get('provider', 'indisponível')}"
+    )
+    if report.get("schema_version") != "operational_v1":
+        st.info("Este registro foi gerado no formato anterior. Use ‘Atualizar relatório operacional’ para gerar a versão segmentada; o histórico antigo foi preservado.")
+
+    summary = st.columns(4)
+    summary[0].metric("Regime global", report.get("macro_regime") or "—")
+    summary[1].metric("Score", f"{report['macro_score']:+.1f}" if isinstance(report.get("macro_score"), (int, float)) else "—")
+    summary[2].metric("Confiança", report.get("confidence") or "—")
+    summary[3].metric("Cobertura", f"{report['coverage_pct']:.0f}%" if isinstance(report.get("coverage_pct"), (int, float)) else "—")
+
+    if report.get("regime_basis"):
+        st.caption(f"Base do regime: {report['regime_basis']}.")
+
+    data_quality = report.get("data_quality") or {}
+    if data_quality:
+        stale_assets = data_quality.get("stale_assets") or []
+        unknown_assets = data_quality.get("unknown_timestamp_assets") or []
+        freshness_note = (
+            f"Cotações frescas: {data_quality.get('fresh_assets', 0)} · último fechamento: {data_quality.get('last_close_assets', 0)} · "
+            f"atrasadas: {len(stale_assets)} · horário desconhecido: {len(unknown_assets)}"
+        )
+        st.caption(freshness_note)
+
+    with st.container(border=True):
+        st.markdown(report.get("report", "Relatório sem conteúdo."))
+
+
 def pagina_market_report():
-    """Página dedicada ao Market Report Institucional."""
+    """Página dedicada ao relatório operacional unificado."""
     painel_tickers_topo()
-    secao_market_report_fragment()
+    render_operational_market_report()
 
 
 @st.cache_data(ttl=1200, show_spinner=False)

@@ -14,6 +14,7 @@ def test_market_report_uses_local_fallback_when_ai_fails(monkeypatch, tmp_path):
     monkeypatch.setattr(market_report, "get_report_slot", lambda *_args, **_kwargs: "tarde")
     monkeypatch.setattr(market_report, "load_daily_reports", lambda _date: {"date": date_str, "reports": []})
     monkeypatch.setattr(market_report, "_load_json_file", lambda *_args: {})
+    monkeypatch.setattr(market_report, "_load_app_state_value", lambda _key, default: default)
     monkeypatch.setattr(market_report, "fetch_all_news", lambda **_kwargs: [])
     monkeypatch.setattr(market_report, "_load_calendar_events_for_report", lambda *_args: ([], "fixture"))
     monkeypatch.setattr(market_report, "_asset_snapshot", lambda _data: {})
@@ -21,7 +22,9 @@ def test_market_report_uses_local_fallback_when_ai_fails(monkeypatch, tmp_path):
     monkeypatch.setattr(market_report, "_market_context_lines", lambda *_args: [])
     monkeypatch.setattr(market_report, "_market_implications", lambda *_args: [])
     monkeypatch.setattr(market_report, "_generate_ai_report_text", lambda _prompt: (_ for _ in ()).throw(RuntimeError("Gemini 503")))
-    monkeypatch.setattr(market_report, "_generate_local_report_text", lambda *_args: "Relatorio local de teste")
+    import execution.market_report_context as report_context
+
+    monkeypatch.setattr(report_context, "render_local_report", lambda *_args: "Relatorio local operacional de teste")
     monkeypatch.setattr(market_report, "DAILY_REPORT_FILE", str(tmp_path / "daily.json"))
     monkeypatch.setattr(market_report, "LATEST_REPORT_FILE", str(tmp_path / "latest.json"))
 
@@ -30,6 +33,7 @@ def test_market_report_uses_local_fallback_when_ai_fails(monkeypatch, tmp_path):
     monkeypatch.setattr(yield_curve_regime, "analyze_yield_curve_regime", lambda _data: {})
     report = market_report.generate_market_report(force=True)
 
-    assert report["report"] == "Relatorio local de teste"
+    assert report["report"] == "Relatorio local operacional de teste"
     assert report["provider"] == "Local/fallback (IA indisponivel)"
+    assert report["schema_version"] == "operational_v1"
     assert "Gemini 503" in report["fallback_errors"][0]
