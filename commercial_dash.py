@@ -13736,6 +13736,13 @@ def _fetch_terminal_b3_fundamental_screen_cached(has_brapi_key: bool):
     return download_fundamental_screen(api_key=api_key if has_brapi_key else "")
 
 
+@st.cache_data(ttl=21600, show_spinner=False)
+def _fetch_terminal_b3_graham_valuation_cached():
+    from execution.terminal_b3 import download_graham_valuation_screen
+
+    return download_graham_valuation_screen()
+
+
 @st.cache_data(ttl=900, show_spinner=False)
 def _fetch_gamma_cached(underlying: str, cache_schema: str = "gamma-chain-v3"):
     from execution.gamma_zones import fetch_options
@@ -14910,6 +14917,94 @@ def pagina_terminal_b3():
         )
         if screen_data.get("errors"):
             st.warning(f"DRE indisponível para {len(screen_data['errors'])} empresa(s); elas permanecem visíveis como cobertura insuficiente.")
+
+    st.markdown("### Quant de valuation · Graham e múltiplos")
+    st.caption("Camada adicional: preço de referência de Graham e valuation relativo. Não altera o score da DRE.")
+    valuation_button = st.button(
+        "Atualizar valuation",
+        key="terminal_b3_graham_refresh",
+        help="Busca LPA/VPA em fontes gratuitas disponíveis. A coleta é manual e fica em cache por até 6 horas.",
+    )
+    valuation_state_key = "terminal_b3_graham_valuation"
+    if valuation_button:
+        previous_valuation = (st.session_state.get(valuation_state_key) or {}).get("data")
+        _fetch_terminal_b3_graham_valuation_cached.clear()
+        with st.spinner("Consultando LPA, VPA e preço das ações disponíveis..."):
+            try:
+                valuation_data = _fetch_terminal_b3_graham_valuation_cached()
+                st.session_state[valuation_state_key] = {"data": valuation_data}
+            except Exception as exc:
+                st.session_state[valuation_state_key] = {"data": previous_valuation, "error": type(exc).__name__}
+
+    valuation_state = st.session_state.get(valuation_state_key) or {}
+    valuation_data = valuation_state.get("data") or {}
+    if valuation_state.get("error"):
+        st.warning(f"Falha ao atualizar o valuation ({valuation_state['error']})." + (" O último resultado válido foi mantido." if valuation_data else ""))
+    if not valuation_data:
+        st.caption("Clique em atualizar para coletar as estatísticas. Nenhum dado de valuation é consultado automaticamente ao abrir a página.")
+    else:
+        valuation_rows = valuation_data.get("rows") or []
+        valuation_coverage = valuation_data.get("coverage") or {}
+        valuation_metrics = st.columns(4)
+        valuation_metrics[0].metric("Graham calculável", f"{valuation_coverage.get('graham', 0)}/{valuation_coverage.get('universe', 0)}")
+        valuation_metrics[1].metric("Score entre pares", int(valuation_coverage.get("scored", 0)))
+        valuation_metrics[2].metric("Preço abaixo da referência", int(valuation_data.get("below_graham", 0)))
+        valuation_metrics[3].metric("Preço acima da referência", int(valuation_data.get("above_graham", 0)))
+        st.caption(
+            f"Coleta: {valuation_data.get('updated_at') or 'horário indisponível'} · "
+            f"fontes: {', '.join(valuation_data.get('sources') or []) or 'sem dados válidos'}."
+        )
+        margin_required = st.slider(
+            "Margem de segurança mínima para destacar abaixo do Graham (%)",
+            min_value=0, max_value=50, value=25, step=5,
+            key="terminal_b3_graham_margin_required",
+        )
+        valuation_sectors = ["Todos os setores"] + sorted({row.get("sector", "Sem setor") for row in valuation_rows})
+        selected_valuation_sector = st.selectbox(
+            "Setor do valuation", valuation_sectors, key="terminal_b3_graham_sector",
+        )
+        visible_valuation_rows = [
+            row for row in valuation_rows
+            if selected_valuation_sector == "Todos os setores" or row.get("sector") == selected_valuation_sector
+        ]
+        valuation_table = []
+        for row in visible_valuation_rows:
+            discount = row.get("graham_discount_pct")
+            if discount is None:
+                status = row.get("graham_status") or "Dados insuficientes"
+            elif discount > 0 and discount >= margin_required:
+                status = "Abaixo · margem atingida"
+            elif discount > 0:
+                status = "Abaixo · margem curta"
+            else:
+                status = "Acima do Graham"
+            valuation_table.append({
+                "Ativo": row.get("symbol"),
+                "Empresa": row.get("name"),
+                "Setor": row.get("sector"),
+                "Leitura": status,
+                "Score relativo · 0–100": round(row["valuation_score"], 1) if row.get("valuation_score") is not None else "—",
+                "Preço · R$": round(row["price"], 2) if row.get("price") is not None else "—",
+                "Graham · R$": round(row["graham_price"], 2) if row.get("graham_price") is not None else "—",
+                "Margem até Graham": f"{discount:+.1f}%" if discount is not None else "—",
+                "LPA · R$": round(row["eps"], 3) if row.get("eps") is not None else "—",
+                "VPA · R$": round(row["bvps"], 3) if row.get("bvps") is not None else "—",
+                "P/L": round(row["pe"], 2) if row.get("pe") is not None else "—",
+                "P/VP": round(row["pb"], 2) if row.get("pb") is not None else "—",
+                "Período ref.": row.get("reference_period") or "—",
+                "Base do preço": row.get("price_basis") or "—",
+                "Fonte": row.get("source") or "—",
+            })
+        if valuation_table:
+            st.dataframe(pd.DataFrame(valuation_table), hide_index=True, use_container_width=True)
+        st.caption(
+            "Graham Number = √(22,5 × LPA × VPA), somente para LPA e VPA positivos. Margem até Graham = 1 − preço/Graham; "
+            "positiva indica preço abaixo da referência. Score relativo combina desconto Graham (60%), P/L (20%) e P/VP (20%), "
+            "por percentis de setor com 3+ pares ou do universo elegível. O slider de margem é um filtro visual, não parte da fórmula. "
+            "É uma triagem de valuation, não previsão nem ordem de compra."
+        )
+        if valuation_data.get("errors"):
+            st.warning(f"LPA, VPA ou cotação sem cobertura completa em {len(valuation_data['errors'])} empresa(s); os campos faltantes aparecem vazios.")
 
     sector_rows = report.get("sectors") or []
     asset_rows = report.get("rows") or []

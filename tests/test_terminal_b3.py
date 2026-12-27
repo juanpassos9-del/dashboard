@@ -282,3 +282,86 @@ def test_fundamental_download_only_requests_annual_dre_for_operating_stocks(monk
     assert result["sources"] == ["Yahoo"]
 
 
+def test_brapi_valuation_parser_reads_eps_book_value_and_implied_last_close():
+    result = terminal_b3._valuation_fields_from_brapi("WEGE3", {
+        "requestedAt": "2026-12-27T10:00:00Z",
+        "results": [{
+            "requestedSymbol": "WEGE3",
+            "data": {"trailingEps": 1.5, "bookValue": 4.2, "marketCap": 4200, "sharesOutstanding": 1000, "mostRecentQuarter": "2026-09-30"},
+        }],
+    })
+
+    assert result["eps"] == pytest.approx(1.5)
+    assert result["bvps"] == pytest.approx(4.2)
+    assert result["price"] == pytest.approx(4.2)
+    assert result["reference_period"] == "2026-09-30"
+
+
+def test_graham_valuation_calculates_price_ceiling_discount_and_relative_score():
+    observations = [
+        {"asset": {"symbol": "AAA3", "name": "Alpha", "sector": "Bancos"}, "eps": 4, "bvps": 20, "price": 30, "source": "Brapi"},
+        {"asset": {"symbol": "BBB3", "name": "Beta", "sector": "Bancos"}, "eps": 2, "bvps": 10, "price": 30, "source": "Yahoo"},
+        {"asset": {"symbol": "CCC3", "name": "Gamma", "sector": "Bancos"}, "eps": 3, "bvps": 12, "price": 24, "source": "Yahoo"},
+    ]
+
+    result = terminal_b3.build_graham_valuation_screen(observations)
+
+    leader = result["rows"][0]
+    assert leader["symbol"] == "AAA3"
+    assert leader["graham_price"] == pytest.approx((22.5 * 4 * 20) ** 0.5)
+    assert leader["graham_discount_pct"] == pytest.approx((1 - 30 / (22.5 * 4 * 20) ** 0.5) * 100)
+    assert leader["pe"] == pytest.approx(7.5)
+    assert leader["pb"] == pytest.approx(1.5)
+    assert leader["graham_status"] == "Preço abaixo do Graham"
+    assert leader["valuation_score"] == pytest.approx(83.3333333)
+    assert result["coverage"] == {"graham": 3, "universe": 3, "scored": 3}
+
+
+def test_graham_valuation_does_not_fabricate_when_inputs_are_nonpositive_or_missing():
+    result = terminal_b3.build_graham_valuation_screen([
+        {"asset": {"symbol": "LOSS3", "sector": "Bancos"}, "eps": -1, "bvps": 10, "price": 8},
+        {"asset": {"symbol": "NOBV3", "sector": "Bancos"}, "eps": 2, "bvps": -5, "price": 8},
+        {"asset": {"symbol": "MISS3", "sector": "Bancos"}, "eps": None, "bvps": 10, "price": 8},
+    ])
+
+    by_symbol = {row["symbol"]: row for row in result["rows"]}
+    assert by_symbol["LOSS3"]["graham_price"] is None
+    assert by_symbol["LOSS3"]["graham_status"] == "LPA não positivo"
+    assert by_symbol["NOBV3"]["graham_price"] is None
+    assert by_symbol["NOBV3"]["graham_status"] == "VPA não positivo"
+    assert by_symbol["MISS3"]["graham_status"] == "LPA/VPA indisponível"
+    assert all(row["valuation_score"] is None for row in result["rows"])
+
+
+def test_valuation_input_uses_public_brapi_for_free_symbols_and_yahoo_fallback(monkeypatch):
+    calls = []
+
+    class FakeTicker:
+        def __init__(self, ticker):
+            self.ticker = ticker
+
+        @property
+        def info(self):
+            return {"trailingEps": 2, "bookValue": 5, "currentPrice": 11}
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"requestedAt": "2026-12-27T10:00:00Z", "results": [{"requestedSymbol": "PETR4", "data": {"trailingEps": 3, "bookValue": 9, "marketCap": 100, "sharesOutstanding": 10}}]}
+
+    monkeypatch.setattr(terminal_b3.requests, "get", lambda *args, **kwargs: (calls.append(kwargs) or FakeResponse()))
+    monkeypatch.setattr(terminal_b3.yf, "Ticker", FakeTicker)
+
+    brapi = terminal_b3.fetch_valuation_inputs({"symbol": "PETR4", "ticker": "PETR4.SA"})
+    yahoo = terminal_b3.fetch_valuation_inputs({"symbol": "WEGE3", "ticker": "WEGE3.SA"})
+
+    assert brapi["source"] == "Brapi · estatísticas públicas"
+    assert brapi["price"] == pytest.approx(10)
+    assert yahoo["source"] == "Yahoo Finance · estatísticas"
+    assert yahoo["eps"] == 2
+    assert len(calls) == 1
+    assert "headers" not in calls[0]
+
+

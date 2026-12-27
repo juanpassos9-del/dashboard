@@ -267,6 +267,8 @@ def download_profit_vs_price(symbol: str, ticker: str, period: str = "annual", a
 
 FUNDAMENTAL_MIN_PERIODS = 3
 FUNDAMENTAL_STALE_DAYS = 550
+GRAHAM_NUMBER_MULTIPLE = 22.5
+BRAPI_PUBLIC_STATISTICS_SYMBOLS = frozenset({"PETR4", "VALE3", "ITUB4", "MGLU3"})
 
 
 def _rank_percentile(value: float, peers: list[float]) -> float | None:
@@ -480,6 +482,198 @@ def download_fundamental_screen(api_key: str = "", *, as_of: str | pd.Timestamp 
     result["errors"] = errors
     result["sources"] = sorted({row["income_source"] for row in result["rows"] if row.get("income_source") and row["income_source"] != "Fonte não identificada"})
     result["updated_at"] = pd.Timestamp.now(tz="UTC").isoformat()
+    return result
+
+
+def _first_finite(mapping: dict[str, Any], *keys: str) -> float | None:
+    for key in keys:
+        value = _finite(mapping.get(key))
+        if value is not None:
+            return value
+    return None
+
+
+def _valuation_fields_from_brapi(symbol: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    result = next((
+        item for item in (payload.get("results") or [])
+        if str(item.get("requestedSymbol") or item.get("symbol") or "").upper() == symbol.upper()
+    ), None)
+    data = result.get("data") if isinstance(result, dict) else None
+    if not isinstance(data, dict):
+        return None
+    market_cap = _first_finite(data, "marketCap")
+    shares = _first_finite(data, "sharesOutstanding")
+    price = market_cap / shares if market_cap is not None and shares is not None and shares > 0 else None
+    return {
+        "eps": _first_finite(data, "trailingEps", "earningsPerShare"),
+        "bvps": _first_finite(data, "bookValue", "bookValuePerShare"),
+        "price": price,
+        "price_basis": "Brapi · último fechamento implícito (market cap / ações)",
+        "reference_period": data.get("mostRecentQuarter") or data.get("lastFiscalYearEnd"),
+        "source_timestamp": payload.get("requestedAt"),
+        "source": "Brapi · estatísticas públicas",
+    }
+
+
+def fetch_valuation_inputs(asset: dict[str, str]) -> dict[str, Any]:
+    """Read EPS/BVPS from free public Brapi examples or the existing Yahoo fallback."""
+    symbol = str(asset.get("symbol") or "").upper()
+    brapi_note = None
+    if symbol in BRAPI_PUBLIC_STATISTICS_SYMBOLS:
+        try:
+            response = requests.get(
+                "https://brapi.dev/api/v2/stocks/statistics",
+                params={"symbols": symbol, "mode": "current"},
+                timeout=10,
+            )
+            response.raise_for_status()
+            parsed = _valuation_fields_from_brapi(symbol, response.json())
+            if parsed and parsed.get("eps") is not None and parsed.get("bvps") is not None:
+                return {"symbol": symbol, **parsed}
+            brapi_note = "Brapi sem LPA/VPA completo; usado fallback Yahoo Finance."
+        except (requests.RequestException, TypeError, ValueError, AttributeError) as exc:
+            brapi_note = f"Brapi indisponível ({type(exc).__name__}); usado fallback Yahoo Finance."
+
+    try:
+        info = yf.Ticker(asset["ticker"]).info or {}
+        price = _first_finite(info, "currentPrice", "regularMarketPrice", "previousClose")
+        market_cap = _first_finite(info, "marketCap")
+        shares = _first_finite(info, "sharesOutstanding")
+        if price is None and market_cap is not None and shares is not None and shares > 0:
+            price = market_cap / shares
+        market_time = info.get("regularMarketTime")
+        price_timestamp = None
+        if market_time is not None:
+            try:
+                price_timestamp = pd.to_datetime(int(market_time), unit="s", utc=True).isoformat()
+            except (TypeError, ValueError, OverflowError):
+                price_timestamp = None
+        return {
+            "symbol": symbol,
+            "eps": _first_finite(info, "trailingEps", "earningsPerShare"),
+            "bvps": _first_finite(info, "bookValue", "bookValuePerShare"),
+            "price": price,
+            "price_basis": "Yahoo Finance · cotação informada" if price is not None else "Preço indisponível",
+            "reference_period": info.get("mostRecentQuarter") or info.get("lastFiscalYearEnd"),
+            "source_timestamp": price_timestamp,
+            "source": "Yahoo Finance · estatísticas",
+            "source_note": brapi_note,
+        }
+    except Exception as exc:
+        return {
+            "symbol": symbol,
+            "eps": None,
+            "bvps": None,
+            "price": None,
+            "price_basis": "Preço indisponível",
+            "reference_period": None,
+            "source_timestamp": None,
+            "source": "",
+            "source_note": f"Estatísticas indisponíveis ({type(exc).__name__})." + (f" {brapi_note}" if brapi_note else ""),
+        }
+
+
+def build_graham_valuation_screen(observations: list[dict[str, Any]]) -> dict[str, Any]:
+    """Calculate Graham references and peer-relative value scores without fabricating inputs."""
+    rows = []
+    for observation in observations:
+        asset = observation.get("asset") or observation
+        eps = _finite(observation.get("eps"))
+        bvps = _finite(observation.get("bvps"))
+        price = _finite(observation.get("price"))
+        graham_price = math.sqrt(GRAHAM_NUMBER_MULTIPLE * eps * bvps) if eps is not None and bvps is not None and eps > 0 and bvps > 0 else None
+        pe = price / eps if price is not None and eps is not None and price > 0 and eps > 0 else None
+        pb = price / bvps if price is not None and bvps is not None and price > 0 and bvps > 0 else None
+        safety_margin = (1 - price / graham_price) * 100 if price is not None and graham_price is not None and price > 0 else None
+        rows.append({
+            "symbol": str(observation.get("symbol") or asset.get("symbol") or ""),
+            "ticker": str(asset.get("ticker") or ""),
+            "name": str(asset.get("name") or observation.get("symbol") or ""),
+            "sector": str(asset.get("sector") or "Sem setor"),
+            "eps": eps,
+            "bvps": bvps,
+            "price": price,
+            "graham_price": graham_price,
+            "graham_discount_pct": safety_margin,
+            "graham_upside_pct": (graham_price / price - 1) * 100 if price is not None and graham_price is not None and price > 0 else None,
+            "pe": pe,
+            "pb": pb,
+            "reference_period": observation.get("reference_period"),
+            "price_basis": observation.get("price_basis") or "Preço indisponível",
+            "source_timestamp": observation.get("source_timestamp"),
+            "source": observation.get("source") or "Fonte indisponível",
+            "source_note": observation.get("source_note"),
+            "_graham_valid": graham_price is not None and price is not None and price > 0,
+        })
+
+    metric_specs = (
+        ("graham_discount_pct", True, 0.60),
+        ("pe", False, 0.20),
+        ("pb", False, 0.20),
+    )
+    score_rows = [row for row in rows if row["_graham_valid"]]
+    enough_comparison = len(score_rows) >= 3
+    for row in rows:
+        percentiles = {}
+        for metric, higher_is_cheaper, _ in metric_specs:
+            value = row.get(metric)
+            sector_rows = [peer for peer in score_rows if peer["sector"] == row["sector"] and peer.get(metric) is not None]
+            universe_rows = [peer for peer in score_rows if peer.get(metric) is not None]
+            peers = sector_rows if len(sector_rows) >= 3 else universe_rows
+            pct = _rank_percentile(float(value), [float(peer[metric]) for peer in peers]) if value is not None and peers else None
+            percentiles[metric] = pct if higher_is_cheaper or pct is None else 100 - pct
+        available_factors = [(percentiles[metric], weight) for metric, _, weight in metric_specs if percentiles[metric] is not None]
+        row["valuation_score"] = _weighted_score(available_factors) if enough_comparison and len(available_factors) >= 2 else None
+        if row["eps"] is None or row["bvps"] is None:
+            row["graham_status"] = "LPA/VPA indisponível"
+        elif row["eps"] <= 0:
+            row["graham_status"] = "LPA não positivo"
+        elif row["bvps"] <= 0:
+            row["graham_status"] = "VPA não positivo"
+        elif row["price"] is None or row["price"] <= 0:
+            row["graham_status"] = "Preço indisponível"
+        elif row["graham_discount_pct"] > 0:
+            row["graham_status"] = "Preço abaixo do Graham"
+        else:
+            row["graham_status"] = "Preço acima do Graham"
+        row["valuation_factors"] = sum(value is not None for value in percentiles.values())
+        row.pop("_graham_valid", None)
+
+    rows.sort(key=lambda row: (row.get("valuation_score") is not None, row.get("valuation_score") if row.get("valuation_score") is not None else -1), reverse=True)
+    return {
+        "rows": rows,
+        "coverage": {"graham": sum(row.get("graham_price") is not None for row in rows), "universe": len(rows), "scored": sum(row.get("valuation_score") is not None for row in rows)},
+        "below_graham": sum(row.get("graham_discount_pct") is not None and row["graham_discount_pct"] > 0 for row in rows),
+        "above_graham": sum(row.get("graham_discount_pct") is not None and row["graham_discount_pct"] <= 0 for row in rows),
+        "sources": sorted({row["source"] for row in rows if row.get("source") and row["source"] != "Fonte indisponível"}),
+        "updated_at": pd.Timestamp.now(tz="UTC").isoformat(),
+        "formula": "Graham Number = sqrt(22.5 × LPA × VPA)",
+    }
+
+
+def download_graham_valuation_screen() -> dict[str, Any]:
+    """Collect no-cost valuation inputs on demand; Brapi public sample, Yahoo fallback."""
+    observations = []
+    errors = []
+    assets = [item for item in ASSET_UNIVERSE if item.get("class") == "Ação"]
+    for asset in assets:
+        try:
+            item = fetch_valuation_inputs(asset)
+            observations.append({"asset": asset, **item})
+            missing = []
+            if item.get("eps") is None:
+                missing.append("LPA")
+            if item.get("bvps") is None:
+                missing.append("VPA")
+            if item.get("price") is None:
+                missing.append("preço")
+            if missing:
+                errors.append(f"{asset['symbol']}: {', '.join(missing)} indisponível")
+        except Exception as exc:
+            observations.append({"asset": asset, "symbol": asset["symbol"], "source_note": type(exc).__name__})
+            errors.append(f"{asset['symbol']}: {type(exc).__name__}")
+    result = build_graham_valuation_screen(observations)
+    result["errors"] = errors
     return result
 
 
