@@ -13631,6 +13631,7 @@ def render_resumo_market_rotation_radar():
 def pagina_resumo():
     """Fast market-entry page assembled from existing dashboard data engines."""
     from execution.summary_calendar import split_summary_calendar_events
+    from execution.di_curve_visualization import build_di_stacked_disc_figure, summarize_di_curve
 
     st.title("Resumo")
     st.caption("Visão consolidada do mercado · fontes, horário e natureza dos dados identificados")
@@ -13681,6 +13682,53 @@ def pagina_resumo():
         st.markdown("#### Curva de juros americana")
         render_yield_curve_regime_panel()
         render_koyfin_terminal_trading_embed()
+
+    st.markdown("### Curva de juros DI brasileira · 3D")
+    di_summary = summarize_di_curve(extract_di_contracts(global_data))
+    if not di_summary["contracts"]:
+        st.info("A curva DI ainda não está disponível no snapshot compartilhado. Atualize o Resumo quando a coleta de DI estiver ativa.")
+    else:
+        di_metrics = st.columns(4)
+        di_metrics[0].metric("Contratos DI", di_summary["count"])
+        di_metrics[1].metric(
+            f"DI curto · {di_summary['short']['symbol']}" if di_summary["short"] else "DI curto · fresco",
+            f"{di_summary['short']['rate']:.3f}%" if di_summary["short"] else "—",
+        )
+        di_metrics[2].metric(
+            f"DI longo · {di_summary['long']['symbol']}" if di_summary["long"] else "DI longo · fresco",
+            f"{di_summary['long']['rate']:.3f}%" if di_summary["long"] else "—",
+        )
+        di_metrics[3].metric(
+            "Inclinação · longo − curto",
+            f"{di_summary['spread_pp']:+.3f} p.p." if di_summary["spread_pp"] is not None else "—",
+            di_summary["shape"],
+        )
+        di_figure = build_di_stacked_disc_figure(di_summary["contracts"])
+        st.plotly_chart(
+            di_figure,
+            use_container_width=True,
+            config={"displaylogo": False, "responsive": True, "scrollZoom": True},
+            key="resumo_di_stacked_disc_curve",
+        )
+        if di_summary["spread_pp"] is None:
+            st.warning(
+                f"A pilha mostra {di_summary['count']} contratos, mas só {di_summary['fresh_count']} têm idade classificada como fresca; "
+                "não classifico a inclinação usando preços atrasados ou sem timestamp."
+            )
+        else:
+            st.write(
+                f"**{di_summary['shape']}:** os vencimentos longos estão "
+                f"{abs(di_summary['spread_pp']):.3f} p.p. "
+                f"{'acima' if di_summary['spread_pp'] > 0 else 'abaixo' if di_summary['spread_pp'] < 0 else 'próximos'} "
+                "do DI curto na amostra fresca."
+            )
+        st.caption(
+            f"Discos encaixados por vencimento: curtos embaixo e longos em cima; o diâmetro aumenta com o prazo. "
+            f"A linha e a posição do centro mostram a taxa observada. Frescos: {di_summary['fresh_count']} · "
+            f"atrasados: {di_summary['stale_count']} · idade desconhecida: {di_summary['unknown_count']}. "
+            "A forma ascendente/plana/invertida usa a diferença entre os extremos frescos, com faixa neutra de ±0,15 p.p. "
+            "São contratos futuros DI, não uma previsão nem uma recomendação; o gráfico usa observações disponíveis, sem preencher vencimentos ausentes."
+        )
 
     _render_resumo_executive_summary(
         global_data,
