@@ -388,6 +388,7 @@ def summarize_corridor_activity(
         "recent_position_count": 0,
         "source_count": 0,
         "latest_age_seconds": None,
+        "latest_position_at": None,
         "observed": False,
     }
     bounds = OPEN_WATERS_REGIONS.get(region_name)
@@ -416,6 +417,7 @@ def summarize_corridor_activity(
         "recent_position_count": int(len(recent)),
         "source_count": int(recent["source"].nunique()) if "source" in recent else 0,
         "latest_age_seconds": round(latest_age),
+        "latest_position_at": latest.isoformat(),
         "observed": bool(not recent.empty and latest_age <= max(900, int(window_minutes) * 60)),
     })
     return result

@@ -2825,24 +2825,12 @@ def _oil_series_field(definition, field: str, legacy_index: int, default: str = 
     return default
 
 
-@st.fragment(run_every=15)
 def _render_oil_market_quant(fundamentals: dict, quotes: dict[str, dict]):
     try:
         from execution.oil_intelligence import build_oil_market_quant
     except Exception:
         st.info("Quant de petróleo aguardando a atualização do módulo de inteligência.")
         return
-
-    hormuz_context = None
-    try:
-        from execution.open_waters_ais import get_open_waters_collector, summarize_corridor_activity
-
-        collector = get_open_waters_collector()
-        collector.activate()
-        points, collector_status = collector.snapshot()
-        hormuz_context = summarize_corridor_activity(points, collector_status, "Estreito de Ormuz")
-    except Exception:
-        hormuz_context = {"region": "Estreito de Ormuz", "observed": False, "recent_tanker_count": 0}
 
     price_context = {}
     for label, quote in (quotes or {}).items():
@@ -2857,7 +2845,7 @@ def _render_oil_market_quant(fundamentals: dict, quotes: dict[str, dict]):
             "basis": quote.get("change_basis") or "base da fonte não informada",
         }
 
-    reading = build_oil_market_quant(fundamentals, hormuz_context=hormuz_context, price_context=price_context)
+    reading = build_oil_market_quant(fundamentals, price_context=price_context)
     st.markdown("### Quant · balanço e risco de oferta")
     st.caption("Viés fundamental semanal; o score não é probabilidade nem recomendação. AIS e preço são validações separadas.")
     score = reading.get("score")
@@ -2873,37 +2861,61 @@ def _render_oil_market_quant(fundamentals: dict, quotes: dict[str, dict]):
     if score is not None:
         st.progress(int(max(0, min(100, round((float(score) + 100.0) / 2.0)))), text="Baixista  −100     Neutro  0     Altista  +100")
 
-    left, right = st.columns([1.35, 1])
-    with left:
-        st.markdown("**Contribuição dos fundamentos**")
-        components = reading.get("components") or []
-        if components:
-            component_frame = pd.DataFrame(components).rename(columns={
-                "driver": "Fator", "points": "Pontos", "direction": "Leitura", "basis": "Base observada",
-            })
-            st.dataframe(component_frame[["Fator", "Pontos", "Leitura", "Base observada"]], use_container_width=True, hide_index=True)
-        else:
-            st.info("Histórico EIA insuficiente para compor o quant.")
-    with right:
-        st.markdown("**Preço e risco de Ormuz**")
-        st.write(f"**Confirmação de preço:** {reading.get('price_confirmation')}")
-        hormuz = reading.get("hormuz") or {}
-        if hormuz.get("observed"):
-            st.metric(
-                "Petroleiros observados · 15 min",
-                str(hormuz.get("recent_tanker_count", 0)),
-                f"{hormuz.get('recent_position_count', 0)} posições · sinal há {hormuz.get('latest_age_seconds')} s",
-            )
-        else:
-            st.metric("AIS de Ormuz", "Sem amostra recente suficiente")
-        reference = hormuz.get("reference") or {}
-        st.caption(
-            f"Exposição estrutural: {reference.get('flow_million_bpd', 20.9):.1f} mi b/d no {reference.get('period', '1H 2025')} "
-            f"(aprox. {reference.get('global_consumption_pct', 20.0):.0f}% do consumo global, referência histórica da EIA)."
-        )
-        st.caption(hormuz.get("context") or "AIS não mede carga, volume transportado ou fechamento do estreito.")
-        st.markdown("[EIA · WPSR](https://www.eia.gov/petroleum/supply/weekly/) · [EIA · rotas e gargalos globais](https://www.eia.gov/international/content/analysis/special_topics/World_Oil_Transit_Chokepoints/)")
+    st.markdown("**Contribuição dos fundamentos**")
+    components = reading.get("components") or []
+    if components:
+        component_frame = pd.DataFrame(components).rename(columns={
+            "driver": "Fator", "points": "Pontos", "direction": "Leitura", "basis": "Base observada",
+        })
+        st.dataframe(component_frame[["Fator", "Pontos", "Leitura", "Base observada"]], use_container_width=True, hide_index=True)
+    else:
+        st.info("Histórico EIA insuficiente para compor o quant.")
+    st.write(f"**Confirmação de preço:** {reading.get('price_confirmation')}")
+    st.markdown("[EIA · WPSR](https://www.eia.gov/petroleum/supply/weekly/)")
     st.caption(reading.get("method_note") or "")
+
+
+@st.fragment(run_every=15)
+def _render_hormuz_continuous_monitor():
+    try:
+        from execution.oil_intelligence import HORMUZ_REFERENCE
+        from execution.open_waters_ais import get_open_waters_collector, summarize_corridor_activity
+    except Exception as exc:
+        st.info(f"Monitor AIS de Ormuz indisponível nesta sessão ({type(exc).__name__}).")
+        return
+
+    collector = get_open_waters_collector()
+    collector.activate()
+    points, collector_status = collector.snapshot()
+    monitor = summarize_corridor_activity(points, collector_status, "Estreito de Ormuz", window_minutes=15)
+    state_labels = {
+        "connected": "Stream conectado",
+        "connecting": "Conectando",
+        "reconnecting": "Reconectando",
+        "idle": "Aguardando conexão",
+    }
+
+    st.markdown("### Monitor contínuo · Estreito de Ormuz")
+    st.caption("Amostra AIS atualizada automaticamente a cada 15 s enquanto o painel está ativo. Não é um serviço de rastreamento 24/7 com a página fechada.")
+    columns = st.columns(4)
+    columns[0].metric("Conexão AIS", state_labels.get(monitor.get("collector_state"), "Estado indisponível"))
+    columns[1].metric("Petroleiros observados · 15 min", str(monitor.get("recent_tanker_count", 0)))
+    columns[2].metric("Posições recebidas · 15 min", str(monitor.get("recent_position_count", 0)))
+    age_seconds = monitor.get("latest_age_seconds")
+    columns[3].metric("Idade do último sinal", f"{age_seconds} s" if age_seconds is not None else "Sem posição")
+
+    if monitor.get("latest_position_at"):
+        st.caption(f"Última posição observada no corredor: {monitor['latest_position_at']} · fontes na janela: {monitor.get('source_count', 0)}")
+    if not monitor.get("observed"):
+        st.info("Sem posição AIS recente de petroleiro na amostra disponível. Isso não confirma interrupção nem mudança no fluxo de petróleo.")
+    if collector_status.get("last_error"):
+        st.caption(f"Conexão em recuperação: {collector_status['last_error']}")
+
+    st.caption(
+        f"Referência estrutural EIA: {HORMUZ_REFERENCE['flow_million_bpd']:.1f} milhões b/d no {HORMUZ_REFERENCE['period']}, "
+        f"cerca de {HORMUZ_REFERENCE['global_consumption_pct']:.0f}% do consumo global. É contexto histórico, não medição AIS atual. "
+        "A amostra de posições pode ser parcial e não informa carga, volume transportado ou bloqueio."
+    )
 
 
 def _render_oil_ais_routes(go):
@@ -3276,6 +3288,7 @@ def pagina_petroleo():
         fundamentals = _cached_oil_fundamentals(int(st.session_state["oil_refresh_nonce"]))
 
     _render_oil_market_quant(fundamentals, quotes)
+    _render_hormuz_continuous_monitor()
 
     pressure = fundamentals.get("pressure") or {}
     if pressure.get("available"):

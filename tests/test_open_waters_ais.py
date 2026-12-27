@@ -60,6 +60,7 @@ def test_corridor_summary_counts_only_recent_observed_positions_in_selected_regi
     assert summary["recent_position_count"] == 3
     assert summary["source_count"] == 2
     assert summary["observed"] is True
+    assert summary["latest_position_at"] == "2026-12-26T17:59:00+00:00"
     assert "throughput" not in summary
 
 
