@@ -20,6 +20,7 @@ from execution.volatility_interpretation import (
     build_volatility_interpretation,
     summarize_index_history,
 )
+from execution.market_report_sources import volatility_snapshot
 
 LOCAL_TZ = ZoneInfo("America/Sao_Paulo")
 
@@ -529,7 +530,7 @@ def _render_surface_thermometer(thermometer: dict) -> None:
     st.caption(f"{elapsed_text} {rr_text} Mudanças brutas, sem escore ou limiar estatístico calibrado.")
 
 
-def pagina_volatilidade() -> None:
+def pagina_volatilidade() -> dict | None:
     st.markdown("## Volatility Intelligence")
     st.caption("Deribit · BTC/ETH · coleta sob demanda · contratos observados separados da malha interpolada")
     refresh = st.button("Atualizar coleta", icon="🔄", key="vie_refresh")
@@ -595,7 +596,7 @@ def pagina_volatilidade() -> None:
             st.markdown(f"**{section['title']}**  \n{section['text']}")
         st.warning("Limitações da leitura: " + "; ".join(interpretation["limitations"]) + ".")
         st.caption(interpretation["disclaimer"])
-        return
+        return volatility_snapshot(asset, interpretation, quality, data["captured_at"])
     svi_models, svi_diagnostics = calibrate_svi_slices(quotes, int(max_dte))
     calendar_check = svi_diagnostics["calendar"]
     ssvi_model = calibrate_ssvi_slices(quotes, int(max_dte))
@@ -710,3 +711,4 @@ def pagina_volatilidade() -> None:
             st.dataframe(svi_diagnostics["rows"], use_container_width=True, hide_index=True)
     with st.expander("Pesquisa estatística", expanded=False):
         st.info("PCA, regimes estatísticos e backtests exigem histórico persistente e amostra suficiente. Esta versão mantém replay/deformação apenas das coletas da sessão; não gera sinais operacionais.")
+    return volatility_snapshot(asset, interpretation, quality, data["captured_at"])

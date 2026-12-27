@@ -35,7 +35,7 @@ REPORT_SLOTS = {
         "focus": "fechamento, leitura dos drivers do dia e riscos para a proxima sessao",
     },
 }
-MARKET_REPORT_SCHEMA_VERSION = "operational_v1"
+MARKET_REPORT_SCHEMA_VERSION = "page_intelligence_v2"
 
 
 def _now_local():
@@ -759,6 +759,7 @@ def generate_market_report(slot=None, force=False):
     try:
         local_data = _load_app_state_value("dados_mercado", None) or _load_json_file("dados_mercado.json", {})
         global_data = _load_app_state_value("mercados_globais", None) or _load_json_file("mercados_globais.json", {})
+        page_intelligence = _load_app_state_value("market_report_page_intelligence", {})
 
         print(f"[*] Coletando noticias para o relatorio {slot}...")
         news = fetch_all_news(max_results=18, max_age_hours=12)
@@ -944,7 +945,13 @@ FORMATO OBRIGATORIO:
 
         from execution.market_report_context import build_operational_context, build_prompt, render_local_report
 
-        report_context = build_operational_context(local_data, global_data, calendar_events, now=now)
+        report_context = build_operational_context(
+            local_data,
+            global_data,
+            calendar_events,
+            now=now,
+            page_intelligence=page_intelligence,
+        )
         prompt = build_prompt(
             report_context,
             slot_meta["label"],
@@ -999,7 +1006,7 @@ FORMATO OBRIGATORIO:
             "calendar_source": calendar_source,
             "fallback_errors": ai_errors,
             "updated_at": updated_at,
-            "schema_version": "operational_v1",
+            "schema_version": MARKET_REPORT_SCHEMA_VERSION,
             "macro_regime": report_context.get("regime"),
             "regime_basis": report_context.get("regime_basis"),
             "macro_score": report_context.get("score"),
@@ -1007,6 +1014,17 @@ FORMATO OBRIGATORIO:
             "coverage_pct": report_context.get("coverage_pct"),
             "data_quality": report_context.get("data_quality", {}),
             "market_snapshot_timestamp": report_context.get("market_snapshot_timestamp"),
+            "page_intelligence": [
+                {
+                    "page_id": page.get("page_id"),
+                    "page_label": page.get("page_label"),
+                    "status": page.get("status"),
+                    "captured_at": page.get("captured_at"),
+                    "data_as_of": page.get("data_as_of"),
+                    "summary": page.get("summary"),
+                }
+                for page in report_context.get("page_intelligence", [])
+            ],
             "market_sections": [
                 {
                     "key": section["key"],

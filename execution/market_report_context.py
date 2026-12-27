@@ -8,6 +8,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from execution.market_data_engine import FRESHNESS_LIMITS_SECONDS, quote_age_seconds
+from execution.market_report_sources import assess_page_snapshots
 
 
 def _number(value: Any) -> float | None:
@@ -272,7 +273,13 @@ def _build_sections(global_data: Any, now: datetime) -> list[dict[str, Any]]:
     return output
 
 
-def build_operational_context(local_data: Any, global_data: Any, calendar_events: Any, now: datetime | None = None) -> dict[str, Any]:
+def build_operational_context(
+    local_data: Any,
+    global_data: Any,
+    calendar_events: Any,
+    now: datetime | None = None,
+    page_intelligence: Any = None,
+) -> dict[str, Any]:
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
@@ -299,6 +306,12 @@ def build_operational_context(local_data: Any, global_data: Any, calendar_events
         di_curve = {"available": False}
 
     sections = _build_sections(global_data, now)
+    page_snapshots = assess_page_snapshots(page_intelligence, now=now)
+    for section in sections:
+        section["page_intelligence"] = [
+            page for page in page_snapshots
+            if section["key"] in (page.get("asset_classes") or [])
+        ]
     core_sections = [
         section for section in sections
         if section["key"] in {"world_indices", "us_equities", "us_rates", "fx", "brazil_em"}
@@ -332,6 +345,7 @@ def build_operational_context(local_data: Any, global_data: Any, calendar_events
         "dashboard_rtd": macro.get("dashboard_rtd", {}),
         "market_snapshot_timestamp": metadata.get("generated_at_utc") or metadata.get("full_timestamp"),
         "sections": sections,
+        "page_intelligence": page_snapshots,
     }
 
 
@@ -360,6 +374,25 @@ def format_context(context: dict[str, Any]) -> str:
             f"atrasadas {section['stale_count']}; horário desconhecido {section['unknown_count']}."
         )
         lines.extend("- " + format_quote(item) for item in section["selected"])
+        for page in section.get("page_intelligence", []):
+            if page.get("status") == "not_captured":
+                lines.append(f"- {page.get('page_label')}: sem captura persistida; não inferir a leitura dessa página.")
+                continue
+            age = page.get("age_seconds")
+            age_label = _age_text(age) if age is not None else "idade desconhecida"
+            page_status = str(page.get("status") or "partial").upper()
+            lines.append(
+                f"- PÁGINA {page.get('page_label')} [{page_status}; captura {age_label}; "
+                f"dados de {page.get('data_as_of') or 'referência não informada'}; fonte {page.get('source') or 'não informada'}]: "
+                f"{page.get('summary') or 'sem resumo'}"
+            )
+            if page.get("signals_usable"):
+                lines.extend("  · " + str(signal) for signal in (page.get("signals") or [])[:5])
+            elif page.get("status") == "unknown_time":
+                lines.append("  · Sinais suprimidos: horário da captura desconhecido.")
+            elif page.get("source_status") == "insufficient":
+                lines.append("  · Sinais suprimidos: o motor marcou cobertura insuficiente.")
+            lines.extend("  · Limitação: " + str(note) for note in (page.get("limitations") or [])[:3])
         if not section["total"]:
             lines.append("- Sem instrumentos dessa classe no snapshot persistido.")
     return "\n".join(lines)
@@ -373,6 +406,8 @@ Use exclusivamente os fatos do contexto abaixo. A análise macro determinística
 
 CONTEXTO E QUALIDADE DOS DADOS
 {format_context(context)}
+
+As capturas de páginas são saídas dos motores existentes. Integre-as sem substituir suas metodologias. Captura marcada como STALE é apenas referência anterior; NOT_CAPTURED/INSUFFICIENT/UNKNOWN_TIME não sustenta viés atual. Preserve limitações, períodos e fontes de cada motor.
 
 CALENDÁRIO · fonte: {calendar_source}
 {calendar_context}
@@ -408,11 +443,34 @@ def render_local_report(context, slot_label, date_str, news, calendar_lines, cal
         evidence = "\n".join("- " + format_quote(item) for item in section["selected"])
         if not evidence:
             evidence = "- Sem instrumentos dessa classe no snapshot persistido."
+        page_lines = []
+        for page in section.get("page_intelligence", []):
+            label = page.get("page_label", "Página")
+            if page.get("status") == "not_captured":
+                page_lines.append(f"- {label}: sem captura persistida; o resultado do motor não foi presumido.")
+                continue
+            age = _age_text(page.get("age_seconds")) if page.get("age_seconds") is not None else "idade desconhecida"
+            status = str(page.get("status") or "partial").upper()
+            summary = page.get("summary") or "Sem resumo disponível."
+            if status == "STALE":
+                summary = f"Captura antiga ({age}), somente referência anterior: {summary}"
+            else:
+                summary = f"{summary} (captura {age}; dados de {page.get('data_as_of') or 'data não informada'})"
+            page_lines.append(f"- **{label} · {status}:** {summary}")
+            if page.get("signals_usable"):
+                page_lines.extend(f"  - {signal}" for signal in (page.get("signals") or [])[:4])
+            elif status == "UNKNOWN_TIME":
+                page_lines.append("  - Sinais direcionais suprimidos: horário da captura desconhecido.")
+            elif page.get("source_status") == "insufficient":
+                page_lines.append("  - O motor marcou cobertura insuficiente; sem conclusão direcional.")
+            page_lines.extend(f"  - Limitação: {note}" for note in (page.get("limitations") or [])[:2])
+        page_section = "\n".join(page_lines) if page_lines else "- Nenhuma captura de página vinculada a esta classe."
         sections.append(
             f"### {section['label']}\n"
             f"- **Leitura:** {section['reading']}\n"
             f"- **Cobertura:** {section['fresh_count']} frescas de {section['total']}; "
             f"{section['last_close_count']} no último fechamento; {section['stale_count']} atrasadas e {section['unknown_count']} sem horário.\n"
+            f"**Motores das páginas**\n{page_section}\n"
             f"{evidence}"
         )
     headlines = [

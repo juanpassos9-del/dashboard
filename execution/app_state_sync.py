@@ -27,6 +27,7 @@ APP_STATE_ALLOWED_KEYS = {
     "macro_fallback_market_history",
     "market_report",
     "market_report_daily",
+    "market_report_page_intelligence",
     "mercados_globais",
     "lse_realtime_quotes",
     "lse_diagnostics",

@@ -1,6 +1,14 @@
 from datetime import datetime, timezone
 
 from execution.market_report_context import build_operational_context, render_local_report
+from execution.market_report_sources import (
+    assess_page_snapshots,
+    cryptodash_snapshot,
+    merge_page_snapshot,
+    renda_fixa_br_snapshot,
+    terminal_global_snapshot,
+    watchlist_quant_snapshot,
+)
 
 
 NOW = datetime(2026, 12, 27, 17, 0, tzinfo=timezone.utc)
@@ -70,3 +78,126 @@ def test_local_report_marks_stale_quotes_as_reference_not_current_signal():
     assert "ATRASADO/REFERÊNCIA" in report
     assert "ÚLTIMO FECHAMENTO" in report
     assert "viés dela fica suspenso" in report
+
+
+def test_page_intelligence_is_attached_to_matching_asset_class():
+    source = {
+        "schema_version": "page_intelligence_v1",
+        "pages": {
+            "crypto_terminal": {
+                "page_id": "crypto_terminal",
+                "page_label": "Crypto Terminal",
+                "asset_classes": ["crypto"],
+                "summary": "Regime cripto capturado.",
+                "signals": ["BTC acima do Realized Price."],
+                "status": "available",
+                "source_updated_at": "2026-12-27T16:59:00+00:00",
+                "captured_at": "2026-12-27T16:59:00+00:00",
+                "freshness_limit_seconds": 900,
+            }
+        },
+    }
+    context = build_operational_context({}, _snapshot(), [], now=NOW, page_intelligence=source)
+    sections = {section["key"]: section for section in context["sections"]}
+
+    crypto_source = next(item for item in sections["crypto"]["page_intelligence"] if item["page_id"] == "crypto_terminal")
+    assert crypto_source["status"] == "available"
+    assert crypto_source["signals_usable"] is True
+    assert crypto_source["signals"] == ["BTC acima do Realized Price."]
+    assert any(item["status"] == "not_captured" for item in sections["crypto"]["page_intelligence"])
+
+
+def test_stale_and_unknown_page_signals_are_suppressed():
+    source = {"pages": {
+        "crypto_terminal": {
+            "page_id": "crypto_terminal", "page_label": "Crypto Terminal", "asset_classes": ["crypto"],
+            "summary": "Captura anterior.", "signals": ["Sinal antigo."], "status": "available",
+            "source_updated_at": "2026-12-20T16:00:00+00:00", "captured_at": "2026-12-20T16:00:00+00:00",
+            "freshness_limit_seconds": 900,
+        },
+        "oil": {
+            "page_id": "oil", "page_label": "Petróleo", "asset_classes": ["commodities"],
+            "summary": "Sem horário.", "signals": ["Sinal sem timestamp."], "status": "available",
+            "captured_at": "não informado", "freshness_limit_seconds": 900,
+        },
+    }}
+    snapshots = {item["page_id"]: item for item in assess_page_snapshots(source, now=NOW)}
+
+    assert snapshots["crypto_terminal"]["status"] == "stale"
+    assert snapshots["crypto_terminal"]["signals_usable"] is False
+    assert snapshots["oil"]["status"] == "unknown_time"
+    assert snapshots["oil"]["signals_usable"] is False
+
+    context = build_operational_context({}, _snapshot(), [], now=NOW, page_intelligence=source)
+    report = render_local_report(context, "Tarde", "2026-12-27", [], [], "fixture")
+    assert "Sinal antigo." not in report
+    assert "Sinal sem timestamp." not in report
+    assert "somente referência anterior" in report
+    assert "horário da captura desconhecido" in report
+
+
+def test_page_snapshot_merge_preserves_other_pages_and_skips_same_signature():
+    first = {"page_id": "crypto_terminal", "signature": "abc", "summary": "crypto"}
+    existing = {"pages": {"crypto_terminal": first, "oil": {"page_id": "oil", "signature": "oil"}}}
+
+    assert merge_page_snapshot(existing, first) is existing
+    merged = merge_page_snapshot(existing, {"page_id": "crypto_terminal", "signature": "def", "summary": "new"})
+    assert merged["pages"]["oil"] == existing["pages"]["oil"]
+    assert merged["pages"]["crypto_terminal"]["signature"] == "def"
+
+
+def test_cryptodash_groups_quotes_by_asset_class_and_marks_rest_fallback():
+    result = cryptodash_snapshot([
+        {"asset": "BTC", "asset_class": "Cripto", "display_name": "Bitcoin", "change_pct_24h": 2.1, "source": "WebSocket"},
+        {"asset": "ETH", "asset_class": "Cripto", "display_name": "Ethereum", "change_pct_24h": -1.2, "source": "REST"},
+        {"asset": "SPX", "asset_class": "Índices", "display_name": "S&P 500", "change_pct_24h": 0.5, "source": "WebSocket"},
+    ], now=NOW)
+
+    assert set(result["asset_classes"]) == {"crypto", "world_indices"}
+    assert result["metrics"] == {"assets": 3, "websocket_fresh": 2}
+    assert any("Bitcoin" in signal and "Ethereum" in signal for signal in result["signals"])
+    assert any("fallback REST" in limitation for limitation in result["limitations"])
+
+
+def test_terminal_global_snapshot_keeps_yield_unit_distinct_from_price_returns():
+    result = terminal_global_snapshot(
+        {"S&P 500": 0.8, "Treasury 2Y": -0.5, "DXY": 0.2},
+        {"S&P 500": {"provider": "Hyperliquid"}},
+        {"S&P 500": 3},
+        window="00:00 BRT",
+        now=NOW,
+    )
+
+    assert set(result["asset_classes"]) == {"world_indices", "us_rates", "fx"}
+    assert any("Treasury 2Y: -0.50% relativo ao yield" in signal for signal in result["signals"])
+    assert any("tick WS 3s" in signal for signal in result["signals"])
+    assert "desde a abertura do dia (00:00 BRT)" in result["summary"]
+
+
+def test_renda_fixa_snapshot_keeps_tesouro_and_di_interpretation_in_rates_class():
+    result = renda_fixa_br_snapshot(
+        {"source": "Tesouro Transparente", "latest_date": "2026-12-26"},
+        {"as_of": "2026-12-26", "summary": "Taxas recuaram e PU avançou.", "di_slope": 0.4,
+         "di_curve_read": "ascendente", "di_contracts": 40, "implied_inflation": 4.2,
+         "inflation_pairs": 3, "median_rate_change_5d": -0.1, "median_pu_change_5d": 0.3},
+        now=NOW,
+    )
+
+    assert result["asset_classes"] == ["br_di"]
+    assert result["status"] == "available"
+    assert any("40 vencimentos" in signal for signal in result["signals"])
+    assert any("Inflação implícita aproximada" in signal for signal in result["signals"])
+
+
+def test_watchlist_unready_quant_is_not_misreported_as_a_signal():
+    result = watchlist_quant_snapshot({
+        "generated_at": "2026-12-27 16:59:00",
+        "assets_loaded": 4,
+        "screen_realtime_assets": 2,
+        "benchmark_pair_trade": {"ready": False, "reason": "Sem histórico alinhado."},
+        "return_anomaly": {"ready": True, "pair": "S&P/Nasdaq", "state": "Spread esticado", "zscore": 2.2, "action_guidance": "Aguardar confirmação."},
+    }, now=NOW)
+
+    assert len(result["signals"]) == 1
+    assert "Spread esticado" in result["signals"][0]
+    assert any("Sem histórico alinhado" in item for item in result["limitations"])

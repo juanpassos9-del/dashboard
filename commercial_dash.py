@@ -49,6 +49,21 @@ from execution.fx_intelligence import (
     build_fx_macro_correlation_rows,
     currency_strength_from_pair_returns,
 )
+from execution.market_report_sources import (
+    cryptodash_snapshot,
+    crypto_terminal_snapshot,
+    fx_command_center_snapshot,
+    macro_monitor_snapshot,
+    merge_page_snapshot,
+    monitor_br_snapshot,
+    oil_snapshot,
+    renda_fixa_br_snapshot,
+    terminal_b3_snapshot,
+    terminal_global_snapshot,
+    terminal_trading_snapshot,
+    volatility_snapshot,
+    watchlist_quant_snapshot,
+)
 # ── Configuração da Página ──────────────────────────────────────────────────
 st.set_page_config(page_title="Terminal TTS | Inteligência", layout="wide")
 
@@ -132,6 +147,7 @@ APP_STATE_ALLOWED_KEYS = {
     "manual_trades",
     "market_report",
     "market_report_daily",
+    "market_report_page_intelligence",
     "mercados_globais",
     "lse_realtime_quotes",
     "lse_diagnostics",
@@ -922,6 +938,28 @@ def fetch_app_state_fast(key: str):
 def fetch_app_state_cached(key: str):
     """Cache de fallback para evitar consultas repetidas ao Supabase."""
     return fetch_app_state(key)
+
+
+def _persist_market_report_page_snapshot(snapshot: dict[str, Any] | None) -> None:
+    if not isinstance(snapshot, dict) or not snapshot.get("page_id") or not supabase:
+        return
+    page_id = str(snapshot["page_id"])
+    sync_key = f"_market_report_page_sync_{page_id}"
+    now = time.time()
+    if now - float(st.session_state.get(sync_key, 0) or 0) < 120:
+        return
+    existing = fetch_app_state_fast("market_report_page_intelligence") or {}
+    merged = merge_page_snapshot(existing, snapshot)
+    if merged is existing:
+        st.session_state[sync_key] = now
+        return
+    saved, warning = sync_app_state_value("market_report_page_intelligence", merged)
+    if saved:
+        st.session_state[sync_key] = now
+        fetch_app_state_fast.clear()
+        fetch_app_state_cached.clear()
+    elif warning:
+        print(f"[WARN] Market Report page snapshot {page_id} not synced: {warning}")
 
 def _apply_lse_realtime_quotes(global_data):
     if not isinstance(global_data, dict):
@@ -2700,6 +2738,11 @@ def render_terminal_market_brief(global_data=None, rtd_payload=None):
     flow_data = fetch_app_state_cached("fluxo_estrangeiro_b3")
     oil_data = _cached_oil_fundamentals()
     brief = build_terminal_market_brief(global_data, di_regime, rtd_audit, flow_data, oil_fundamentals=oil_data)
+    global_metadata = (global_data or {}).get("metadata") or {}
+    _persist_market_report_page_snapshot(terminal_trading_snapshot(
+        brief,
+        global_metadata.get("generated_at_utc") or global_metadata.get("full_timestamp"),
+    ))
 
     st.markdown("#### LEITURA INTEGRADA DO PREGÃO")
     st.markdown(f"**{html.escape(brief['headline'])}**")
@@ -2868,7 +2911,7 @@ def _render_oil_market_quant(fundamentals: dict, quotes: dict[str, dict]):
             raise ImportError("Módulo de inteligência de petróleo ainda sem o quant esperado.")
     except Exception:
         st.info("Quant de petróleo indisponível nesta sessão. A leitura semanal de fundamentos permanece abaixo.")
-        return
+        return None
 
     price_context = {}
     for label, quote in (quotes or {}).items():
@@ -2940,6 +2983,7 @@ def _render_oil_market_quant(fundamentals: dict, quotes: dict[str, dict]):
         unsafe_allow_html=True,
     )
     st.markdown("[EIA · WPSR](https://www.eia.gov/petroleum/supply/weekly/)")
+    return reading
 
 
 @st.fragment(run_every=15)
@@ -3408,7 +3452,8 @@ def pagina_petroleo():
     with st.spinner("Lendo fundamentos semanais oficiais da EIA…"):
         fundamentals = _cached_oil_fundamentals(int(st.session_state["oil_refresh_nonce"]))
 
-    _render_oil_market_quant(fundamentals, quotes)
+    oil_reading = _render_oil_market_quant(fundamentals, quotes)
+    _persist_market_report_page_snapshot(oil_snapshot(fundamentals, oil_reading))
     _render_hormuz_continuous_monitor()
 
     pressure = fundamentals.get("pressure") or {}
@@ -4677,6 +4722,7 @@ def render_fx_command_center():
     if data.get("error"):
         st.info(data["error"])
         return
+    _persist_market_report_page_snapshot(fx_command_center_snapshot(data))
 
     strength = data["strength"]
     regime = data["regime"]
@@ -5281,6 +5327,14 @@ def render_terminal_global_asset_performance_chart():
     if normalized.empty or len(normalized) < 2:
         st.info("Comparativo aguardando mais candles intradiários válidos das fontes.")
         return
+
+    latest_performance = normalized.ffill().iloc[-1].dropna().to_dict()
+    _persist_market_report_page_snapshot(terminal_global_snapshot(
+        latest_performance,
+        payload.get("sources", {}),
+        tick_ages,
+        window=payload.get("window_start") or "abertura do dia BRT",
+    ))
 
     colors = {
         "S&P 500": "#E5E7EB",
@@ -8847,6 +8901,7 @@ def pagina_monitor_macro():
     top_events = payload.get("top_events", []) if isinstance(payload, dict) else []
     top_series = payload.get("top_series", []) if isinstance(payload, dict) else []
     weekly_narrative = payload.get("weekly_narrative", {}) if isinstance(payload, dict) else {}
+    _persist_market_report_page_snapshot(macro_monitor_snapshot(payload))
 
     regime_name = html.escape(str(regime.get("regime", "---")))
     fed_bias = html.escape(str(regime.get("fed_bias", "---")))
@@ -9187,6 +9242,7 @@ def pagina_renda_fixa_br():
         all_di_contracts,
         as_of=datetime.now(ZoneInfo("America/Sao_Paulo")).date(),
     )
+    _persist_market_report_page_snapshot(renda_fixa_br_snapshot(payload, intelligence))
     st.subheader("Inteligência de mercado")
     st.caption("Leitura quantitativa local · variações medianas em cinco pregões · sem recomendação automática.")
     st.info(intelligence["summary"])
@@ -9505,6 +9561,7 @@ def pagina_monitor_br():
     st.caption(f"Leitura atualizada em {updated} (horário de Brasília). Frequências variam por indicador; consulte a data de referência em cada série.")
 
     briefing = build_monitor_br_briefing(payload)
+    _persist_market_report_page_snapshot(monitor_br_snapshot(payload, briefing))
     with st.container(border=True):
         st.subheader(briefing["title"])
         st.caption(briefing["intro"])
@@ -11415,6 +11472,7 @@ def render_operational_market_report():
     reports = daily_data.get("reports", []) if isinstance(daily_data, dict) else []
     if not reports and isinstance(latest_report, dict):
         reports = [latest_report]
+    reports = [item for item in reports if isinstance(item, dict)]
 
     def prime_report_inputs():
         snapshots = {
@@ -11510,8 +11568,8 @@ def render_operational_market_report():
         f"{report.get('slot_label', 'Leitura do dia')} · {report.get('updated_at', 'horário indisponível')} · "
         f"Redação: {report.get('provider', 'indisponível')}"
     )
-    if report.get("schema_version") != "operational_v1":
-        st.info("Este registro foi gerado no formato anterior. Use ‘Atualizar relatório operacional’ para gerar a versão segmentada; o histórico antigo foi preservado.")
+    if report.get("schema_version") != "page_intelligence_v2":
+        st.info("Este registro foi gerado no formato anterior. Use ‘Atualizar relatório operacional’ para incluir as capturas dos motores das páginas; o histórico antigo foi preservado.")
 
     summary = st.columns(4)
     summary[0].metric("Regime global", report.get("macro_regime") or "—")
@@ -11531,6 +11589,11 @@ def render_operational_market_report():
             f"atrasadas: {len(stale_assets)} · horário desconhecido: {len(unknown_assets)}"
         )
         st.caption(freshness_note)
+
+    page_sources = report.get("page_intelligence") or []
+    if page_sources:
+        usable = sum(item.get("status") in {"available", "partial"} for item in page_sources if isinstance(item, dict))
+        st.caption(f"Motores de páginas com leitura utilizável: {usable}/{len(page_sources)}. Capturas ausentes, insuficientes ou antigas aparecem identificadas na classe correspondente.")
 
     with st.container(border=True):
         st.markdown(report.get("report", "Relatório sem conteúdo."))
@@ -14972,6 +15035,9 @@ def pagina_terminal_b3():
         st.info("Os dados ainda não foram carregados ou a fonte não retornou histórico. Use o botão para tentar novamente.")
         return
 
+    screen_data = {}
+    valuation_data = {}
+
     coverage = report.get("coverage") or {}
     benchmark = report.get("benchmark") or {}
     st.caption(f"Última sessão recebida: {report.get('latest_session') or 'indisponível'} · BOVA11: {benchmark.get('weekly'):+.2f}% na semana" if benchmark.get("weekly") is not None else f"Última sessão recebida: {report.get('latest_session') or 'indisponível'} · benchmark BOVA11 sem histórico suficiente")
@@ -15790,6 +15856,7 @@ def pagina_terminal_b3():
     render_b3_rank("return_5d", "5 pregões")
     render_b3_rank("return_21d", "21 pregões")
     st.caption("Leitura quantitativa descritiva, não recomendação. Força relativa = retorno do ativo menos retorno do BOVA11. Regime setorial compara o sinal das médias de 5 e 21 pregões. Concentração top 2 = parcela dos ganhos positivos atribuída às duas maiores altas da amostra. Tendência exige preço e médias de 20/50 alinhados; confirmação de volume exige volume diário ≥1,5x a mediana anterior e retorno positivo/negativo na última sessão.")
+    _persist_market_report_page_snapshot(terminal_b3_snapshot(report, screen_data, valuation_data, readings=market_read(report)))
 
 
 @st.cache_data(ttl=900, show_spinner=False)
@@ -16390,6 +16457,8 @@ def pagina_watchlist_quant():
     except Exception as e:
         st.error(f"Nao foi possivel gerar o screening quant agora: {e}")
         return
+
+    _persist_market_report_page_snapshot(watchlist_quant_snapshot(payload))
 
     overview = st.columns(4)
     overview_items = [
@@ -17565,6 +17634,8 @@ def pagina_crypto_terminal():
             operational = build_crypto_operational_dashboard(binance, regime, coingecko)
         except Exception:
             operational = {}
+
+    _persist_market_report_page_snapshot(crypto_terminal_snapshot({**payload, "regime": regime, "operational": operational}))
 
     def _money(value, decimals=2):
         value = _num(value)
@@ -19948,6 +20019,7 @@ def pagina_cryptodash():
             live_assets.add(quote.get("asset"))
         realtime_snapshot.append(quote)
     quotes = realtime_snapshot
+    _persist_market_report_page_snapshot(cryptodash_snapshot(quotes))
     ws_status = realtime_hub.statuses()
     unsupported = snapshot.get("unsupported", [])
     provider_issues = snapshot.get("provider_errors", {})
@@ -20613,7 +20685,8 @@ elif page == "WATCHLIST QUANT":
     pagina_watchlist_quant()
 elif page == "Volatilidade":
     from execution.volatility_page import pagina_volatilidade
-    pagina_volatilidade()
+    volatility_page_snapshot = pagina_volatilidade()
+    _persist_market_report_page_snapshot(volatility_page_snapshot)
 elif page == "📊 Gráficos Avançados":
     pagina_graficos()
 elif page == "⚖️ Painel de Correlação":

@@ -35,5 +35,5 @@ def test_market_report_uses_local_fallback_when_ai_fails(monkeypatch, tmp_path):
 
     assert report["report"] == "Relatorio local operacional de teste"
     assert report["provider"] == "Local/fallback (IA indisponivel)"
-    assert report["schema_version"] == "operational_v1"
+    assert report["schema_version"] == "page_intelligence_v2"
     assert "Gemini 503" in report["fallback_errors"][0]
