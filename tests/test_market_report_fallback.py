@@ -4,6 +4,27 @@ from zoneinfo import ZoneInfo
 import execution.market_report as market_report
 
 
+def test_report_input_prefers_newer_or_explicit_dashboard_snapshot():
+    remote = {"metadata": {"generated_at_utc": "2026-10-14T12:00:00+00:00"}, "value": "remote"}
+    local = {"metadata": {"generated_at_utc": "2026-10-14T13:00:00+00:00"}, "value": "local"}
+
+    assert market_report._latest_report_snapshot(remote, local) is local
+    assert market_report._report_input_snapshot(
+        "mercados_globais", "mercados_globais.json", {"mercados_globais.json": {"value": "fresh"}}
+    ) == {"value": "fresh"}
+
+
+def test_released_calendar_event_reports_surprise_without_claiming_price_reaction():
+    lines = market_report._calendar_scenario_lines([{
+        "time": "09:00", "currency": "USD", "impact": "HIGH", "event": "CPI y/y",
+        "actual": "3.2%", "forecast": "3.0%", "previous": "2.9%",
+    }])
+
+    assert "atual 3.2% vs. consenso 3.0%" in lines[0]
+    assert "reação de preço não é atribuída" in lines[0]
+    assert "Acima: hawkish" not in lines[0]
+
+
 def test_market_report_uses_local_fallback_when_ai_fails(monkeypatch, tmp_path):
     now = datetime(2026, 10, 14, 14, 0, tzinfo=ZoneInfo("America/Sao_Paulo"))
     date_str = now.strftime("%Y-%m-%d")

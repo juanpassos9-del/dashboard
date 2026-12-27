@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
 from execution.market_report_context import build_operational_context, render_local_report
+from execution.market_report_context import format_context
 from execution.market_report_sources import (
     assess_page_snapshots,
     cryptodash_snapshot,
@@ -29,6 +30,8 @@ def _quote(symbol, name, price, change, timestamp, quote_class="equity"):
 def _snapshot():
     fresh_time = "2026-12-27T16:59:00+00:00"
     stale_time = "2026-12-20T16:00:00+00:00"
+    treasury = _quote("US02Y", "Treasury 2Y", 4.3, 0.15, fresh_time, "treasury")
+    treasury["change_bps"] = 3.2
     return {
         "metadata": {"generated_at_utc": fresh_time},
         "categories": {
@@ -41,6 +44,7 @@ def _snapshot():
                 _quote("XLK", "Technology", 200, -0.6, stale_time),
                 _quote("XLP", "Staples", 80, 0.2, "2026-12-25T20:00:00+00:00"),
             ],
+            "🇺🇸 TREASURIES": [treasury],
             "🇧🇷 DI FUTURO": [_quote("DI1F27", "DI Jan 2027", 13.2, -0.1, stale_time, "di")],
             "💱 MOEDAS / FOREX": [_quote("DX-Y.NYB", "DXY", 100, 0.2, fresh_time, "fx")],
             "🌪️ VOLATILIDADE": [_quote("^VIX", "VIX", 18, -2.0, fresh_time, "other")],
@@ -77,7 +81,24 @@ def test_local_report_marks_stale_quotes_as_reference_not_current_signal():
     assert "Sem cotações dentro do limite de frescor" in report
     assert "ATRASADO/REFERÊNCIA" in report
     assert "ÚLTIMO FECHAMENTO" in report
-    assert "viés dela fica suspenso" in report
+    assert "sem viés intradiário" in report
+
+
+def test_coverage_is_separated_and_fallback_builds_a_market_narrative():
+    context = build_operational_context({}, _snapshot(), [], now=NOW)
+    report = render_local_report(context, "Tarde", "2026-12-27", [], [], "fixture")
+    formatted = format_context(context)
+
+    assert context["quote_fresh_count"] > 0
+    assert context["quote_total_count"] >= context["quote_fresh_count"]
+    assert context["page_total_count"] == len(context["page_intelligence"])
+    assert "motor macro" in formatted
+    assert "cotações frescas" in formatted
+    assert "sinal utilizável" in formatted
+    assert "A leitura começa pelos juros americanos" in report
+    assert "O dólar/FX é o próximo filtro" in report
+    assert "co-movimento, por si só, não prova causalidade" in report
+    assert "sem captura persistida" not in report
 
 
 def test_page_intelligence_is_attached_to_matching_asset_class():

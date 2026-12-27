@@ -11488,6 +11488,7 @@ def render_operational_market_report():
                     json.dump(value, handle, ensure_ascii=False, indent=2)
             except Exception as error:
                 print(f"[WARN] Falha ao preparar {path} para Market Report: {error}")
+        return snapshots
 
     if st.button("Atualizar relatório operacional", type="primary", use_container_width=True, key="market_report_refresh_now"):
         with st.spinner("Validando os dados e redigindo o relatório por mercado..."):
@@ -11502,8 +11503,8 @@ def render_operational_market_report():
                 except Exception:
                     pass
 
-                prime_report_inputs()
-                generated = generate_market_report(force=True)
+                snapshots = prime_report_inputs()
+                generated = generate_market_report(force=True, input_snapshots=snapshots)
                 if not generated:
                     st.warning("Não foi possível gerar o relatório. O fallback local também falhou; consulte os logs do Streamlit.")
                 else:
@@ -11575,7 +11576,7 @@ def render_operational_market_report():
     summary[0].metric("Regime global", report.get("macro_regime") or "—")
     summary[1].metric("Score", f"{report['macro_score']:+.1f}" if isinstance(report.get("macro_score"), (int, float)) else "—")
     summary[2].metric("Confiança", report.get("confidence") or "—")
-    summary[3].metric("Cobertura", f"{report['coverage_pct']:.0f}%" if isinstance(report.get("coverage_pct"), (int, float)) else "—")
+    summary[3].metric("Cobertura macro", f"{report['coverage_pct']:.0f}%" if isinstance(report.get("coverage_pct"), (int, float)) else "—")
 
     if report.get("regime_basis"):
         st.caption(f"Base do regime: {report['regime_basis']}.")
@@ -11589,6 +11590,17 @@ def render_operational_market_report():
             f"atrasadas: {len(stale_assets)} · horário desconhecido: {len(unknown_assets)}"
         )
         st.caption(freshness_note)
+
+    quote_fresh = report.get("quote_fresh_count")
+    quote_total = report.get("quote_total_count")
+    page_usable = report.get("page_usable_count")
+    page_total = report.get("page_total_count")
+    if isinstance(quote_fresh, int) and isinstance(quote_total, int):
+        quote_pct = report.get("quote_coverage_pct", 0)
+        st.caption(
+            f"Cobertura de cotações: {quote_fresh}/{quote_total} frescas ({quote_pct}%) · "
+            f"motores de página utilizáveis: {page_usable or 0}/{page_total or 0}."
+        )
 
     page_sources = report.get("page_intelligence") or []
     if page_sources:

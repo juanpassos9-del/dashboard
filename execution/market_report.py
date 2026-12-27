@@ -132,6 +132,49 @@ def _load_app_state_value(key, default):
     return default
 
 
+def _snapshot_timestamp(value):
+    if not isinstance(value, dict):
+        return None
+    metadata = value.get("metadata") if isinstance(value.get("metadata"), dict) else {}
+    candidates = (
+        metadata.get("generated_at_utc"), metadata.get("full_timestamp"),
+        value.get("updated_at"), value.get("fetched_at"), value.get("source_updated_at"),
+    )
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            parsed = datetime.fromisoformat(str(candidate).replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=LOCAL_TZ)
+            return parsed.timestamp()
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return None
+
+
+def _latest_report_snapshot(remote_value, local_value):
+    if remote_value is None:
+        return local_value if local_value is not None else {}
+    if local_value is None:
+        return remote_value
+    remote_time = _snapshot_timestamp(remote_value)
+    local_time = _snapshot_timestamp(local_value)
+    if local_time is not None and (remote_time is None or local_time > remote_time):
+        return local_value
+    return remote_value
+
+
+def _report_input_snapshot(key, path, input_snapshots=None):
+    supplied = input_snapshots if isinstance(input_snapshots, dict) else {}
+    for supplied_key in (key, path):
+        if supplied_key in supplied and supplied[supplied_key] is not None:
+            return supplied[supplied_key]
+    remote = _load_app_state_value(key, None)
+    local = _load_json_file(path, None)
+    return _latest_report_snapshot(remote, local)
+
+
 def _generate_with_gemini(prompt, errors):
     api_key = (os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY") or "").strip()
     if not api_key:
@@ -588,14 +631,30 @@ def _calendar_context_lines(calendar_events):
 def _calendar_scenario_lines(calendar_events, limit=5):
     if not calendar_events:
         return ["- Sem agenda relevante carregada para hoje; priorizar price action, juros, DXY e noticias."]
-    return [
-        f"- **{event.get('time', '---')} {event.get('currency', '---')} - {event.get('event', '---')}:** {_event_scenario(event)}"
-        for event in calendar_events[:limit]
-    ]
+    lines = []
+    for event in calendar_events[:limit]:
+        actual = _event_value(event, "actual")
+        if actual != "---":
+            category = _event_category(event)
+            surprise = _event_surprise_label(event, lower_is_better=category in {"inflacao", "salarios", "petroleo"})
+            scenario = (
+                f"Divulgado: atual {actual} vs. consenso {_event_value(event, 'forecast')} "
+                f"e anterior {_event_value(event, 'previous')}; {surprise}. "
+                "A reação de preço não é atribuída ao evento sem comparar uma janela antes/depois."
+            )
+        else:
+            scenario = _event_scenario(event)
+        lines.append(
+            f"- **{event.get('time', '---')} {event.get('currency', '---')} - {event.get('event', '---')}:** {scenario}"
+        )
+    return lines
 
 
-def _load_calendar_events_for_report(date_str):
+def _load_calendar_events_for_report(date_str, calendar_data=None):
     """Prioriza Investing ao vivo; usa Supabase/arquivo local como backup no Streamlit Cloud."""
+    supplied_events = _select_calendar_events(calendar_data, date_str)
+    if supplied_events:
+        return supplied_events, "Snapshot do calendário compartilhado pelo dashboard (atualidade conforme origem)"
     cached_calendar = _load_json_file("calendario_economico.json", [])
     supabase_calendar = _load_app_state_value("calendario_economico", [])
     live_error = None
@@ -733,7 +792,7 @@ def _generate_local_report_text(slot_meta, date_str, local_data, global_data, ne
 """
 
 
-def generate_market_report(slot=None, force=False):
+def generate_market_report(slot=None, force=False, input_snapshots=None):
     now = _now_local()
     date_str = now.strftime("%Y-%m-%d")
     slot = slot or get_report_slot(now, force=force)
@@ -757,8 +816,8 @@ def generate_market_report(slot=None, force=False):
             return existing
 
     try:
-        local_data = _load_app_state_value("dados_mercado", None) or _load_json_file("dados_mercado.json", {})
-        global_data = _load_app_state_value("mercados_globais", None) or _load_json_file("mercados_globais.json", {})
+        local_data = _report_input_snapshot("dados_mercado", "dados_mercado.json", input_snapshots)
+        global_data = _report_input_snapshot("mercados_globais", "mercados_globais.json", input_snapshots)
         page_intelligence = _load_app_state_value("market_report_page_intelligence", {})
 
         print(f"[*] Coletando noticias para o relatorio {slot}...")
@@ -766,7 +825,10 @@ def generate_market_report(slot=None, force=False):
         news_context = "\n".join(
             [f"- [{n['source']}] {n['title']}: {n['summary']}" for n in news]
         )
-        calendar_events, calendar_source = _load_calendar_events_for_report(date_str)
+        supplied = input_snapshots if isinstance(input_snapshots, dict) else {}
+        calendar_events, calendar_source = _load_calendar_events_for_report(
+            date_str, supplied.get("calendario_economico.json")
+        )
         calendar_context = "\n".join(_calendar_context_lines(calendar_events))
         market_snapshot = _asset_snapshot(global_data)
         market_regime = _market_regime(market_snapshot)
@@ -1012,6 +1074,11 @@ FORMATO OBRIGATORIO:
             "macro_score": report_context.get("score"),
             "confidence": report_context.get("confidence"),
             "coverage_pct": report_context.get("coverage_pct"),
+            "quote_coverage_pct": report_context.get("quote_coverage_pct"),
+            "quote_fresh_count": report_context.get("quote_fresh_count"),
+            "quote_total_count": report_context.get("quote_total_count"),
+            "page_usable_count": report_context.get("page_usable_count"),
+            "page_total_count": report_context.get("page_total_count"),
             "data_quality": report_context.get("data_quality", {}),
             "market_snapshot_timestamp": report_context.get("market_snapshot_timestamp"),
             "page_intelligence": [
