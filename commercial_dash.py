@@ -13636,6 +13636,88 @@ def render_resumo_market_rotation_radar():
         st.write("Ações B3 com apenas fechamento diário não entram no radar intradiário até haver candles ao vivo comparáveis.")
 
 
+@st.fragment(run_every=60)
+def render_resumo_di_curve_intelligence():
+    from execution.di_curve import extract_di_contracts
+    from execution.di_market_intelligence import analyze_di_curve_intelligence, capture_di_curve_snapshot
+
+    global_data = get_global_markets_data() or {}
+    contracts = extract_di_contracts(global_data)
+    now = datetime.now(timezone.utc)
+    snapshot = capture_di_curve_snapshot(contracts, observed_at=now)
+    history_key = "resumo_di_curve_intelligence_history_v1"
+    history = st.session_state.get(history_key, [])
+    if not isinstance(history, list):
+        history = []
+    if snapshot and (not history or history[-1].get("fingerprint") != snapshot["fingerprint"]):
+        history = [*history, snapshot][-60:]
+    st.session_state[history_key] = history
+    previous = history[-2] if len(history) >= 2 else None
+    analysis = analyze_di_curve_intelligence(contracts, previous_snapshot=previous, now=now)
+
+    with st.container(border=True):
+        st.markdown("#### Inteligência de mercado · curva DI")
+        if not analysis["available"]:
+            st.info("Sem contratos DI frescos suficientes para interpretar a curva agora.")
+            st.caption(f"Contratos frescos: {analysis['fresh_count']} de {analysis['total_count']}. Nenhuma leitura é inferida de cotações atrasadas.")
+            return
+
+        metrics = st.columns(4)
+        metrics[0].metric("Formato atual", analysis["shape"])
+        metrics[1].metric(
+            "Inclinação · longa − curta",
+            f"{analysis['slope_pp']:+.3f} p.p." if analysis["slope_pp"] is not None else "—",
+            help="Diferença entre a taxa do contrato mais longo e a do mais curto; descreve o formato atual, não a mudança temporal.",
+        )
+        metrics[2].metric(
+            "Nível médio observado",
+            f"{analysis['level_pp']:.3f}%" if analysis["level_pp"] is not None else "—",
+        )
+        metrics[3].metric(
+            "Curvatura do miolo",
+            f"{analysis['curvature_pp']:+.3f} p.p." if analysis["curvature_pp"] is not None else "—",
+            help="Desvio do vencimento intermediário observado em relação ao segmento reto entre as pontas curta e longa.",
+        )
+
+        temporal = analysis["temporal"]
+        st.markdown(f"**Regime de movimento: {temporal['label']}**")
+        if temporal["slope_change_pp"] is not None:
+            elapsed = temporal["elapsed_minutes"]
+            st.write(
+                f"Desde o snapshot anterior observado ({elapsed:.0f} min): inclinação "
+                f"{temporal['slope_change_pp']:+.3f} p.p.; ponta curta "
+                f"{temporal['front_change_pp']:+.3f} p.p.; ponta longa "
+                f"{temporal['long_change_pp']:+.3f} p.p."
+            )
+        else:
+            st.write(temporal["note"])
+
+        front = analysis["front"]
+        middle = analysis["middle"]
+        long = analysis["long"]
+        segments = [f"curta {front['symbol']} {front['rate']:.3f}%"]
+        if middle:
+            segments.append(f"miolo {middle['symbol']} {middle['rate']:.3f}%")
+        segments.append(f"longa {long['symbol']} {long['rate']:.3f}%")
+        sources = sorted({str(row.get("source") or "fonte não informada") for row in contracts if row.get("market_status") == "fresh"})
+        fresh_ages = [
+            float(row["market_age_seconds"])
+            for row in contracts
+            if row.get("market_status") == "fresh" and row.get("market_age_seconds") is not None
+        ]
+        oldest_age = f"{max(fresh_ages) / 60:.1f} min" if fresh_ages else "idade indisponível"
+        st.caption(
+            " · ".join(segments)
+            + f" | {analysis['fresh_count']}/{analysis['total_count']} contratos frescos"
+            + f" | negócio mais antigo: {oldest_age}"
+            + f" | Fonte: {', '.join(sources)}"
+        )
+        st.caption(
+            "Steepening/flattening compara os mesmos contratos entre snapshots desta sessão e exige novos horários de negócio da mesma fonte. "
+            "Bear/bull descreve alta/queda das taxas, não uma direção garantida para ações. Formato atual não confirma sozinho mudança de regime."
+        )
+
+
 def pagina_resumo():
     """Fast market-entry page assembled from existing dashboard data engines."""
     from execution.summary_calendar import split_summary_calendar_events
@@ -13742,6 +13824,7 @@ def pagina_resumo():
             )
     with di_koyfin_col:
         render_koyfin_terminal_trading_embed(title="Curva de juros brasileira · Koyfin", height=670)
+    render_resumo_di_curve_intelligence()
 
     _render_resumo_executive_summary(
         global_data,
