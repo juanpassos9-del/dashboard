@@ -13743,6 +13743,22 @@ def _fetch_terminal_b3_graham_valuation_cached():
     return download_graham_valuation_screen()
 
 
+@st.cache_data(ttl=21600, show_spinner=False)
+def _fetch_terminal_b3_dcf_inputs_cached(latest_full_year: int, cache_schema: str = "cvm-dcf-v1"):
+    from execution.terminal_b3 import ASSET_UNIVERSE
+    from execution.terminal_b3_dcf import download_dcf_input_screen
+
+    assets = [asset for asset in ASSET_UNIVERSE if asset.get("class") == "Ação"]
+    return download_dcf_input_screen(assets, latest_full_year=latest_full_year)
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def _fetch_terminal_b3_dcf_market_inputs_cached(ticker: str, cache_schema: str = "capm-v1"):
+    from execution.terminal_b3_dcf import fetch_dcf_market_inputs
+
+    return fetch_dcf_market_inputs(ticker)
+
+
 @st.cache_data(ttl=900, show_spinner=False)
 def _fetch_gamma_cached(underlying: str, cache_schema: str = "gamma-chain-v3"):
     from execution.gamma_zones import fetch_options
@@ -15005,6 +15021,222 @@ def pagina_terminal_b3():
         )
         if valuation_data.get("errors"):
             st.warning(f"LPA, VPA ou cotação sem cobertura completa em {len(valuation_data['errors'])} empresa(s); os campos faltantes aparecem vazios.")
+
+    st.markdown("### DCF · fluxo de caixa descontado")
+    st.caption(
+        "Base fundamentalista gratuita da CVM. Coleta manual, sem API paga. O modelo usa CFO − CAPEX como proxy de fluxo ao acionista; "
+        "não incorpora novas captações/amortizações de dívida e, por isso, não subtrai dívida novamente."
+    )
+    dcf_button = st.button(
+        "Carregar fundamentos CVM",
+        key="terminal_b3_dcf_refresh",
+        help="Baixa os DFPs anuais consolidados mais recentes e mantém o resultado em cache por até 6 horas.",
+    )
+    dcf_state_key = "terminal_b3_dcf_inputs"
+    if dcf_button:
+        previous_dcf = (st.session_state.get(dcf_state_key) or {}).get("data")
+        _fetch_terminal_b3_dcf_inputs_cached.clear()
+        latest_full_year = int(pd.Timestamp.now().year) - 1
+        with st.spinner("Baixando DFPs consolidados da CVM e normalizando fluxo, CAPEX e ações..."):
+            try:
+                dcf_data = _fetch_terminal_b3_dcf_inputs_cached(latest_full_year)
+                st.session_state[dcf_state_key] = {"data": dcf_data}
+            except Exception as exc:
+                st.session_state[dcf_state_key] = {"data": previous_dcf, "error": type(exc).__name__}
+
+    dcf_state = st.session_state.get(dcf_state_key) or {}
+    dcf_data = dcf_state.get("data") or {}
+    if dcf_state.get("error"):
+        st.warning(
+            f"Falha ao atualizar fundamentos CVM ({dcf_state['error']})."
+            + (" O último conjunto válido foi preservado." if dcf_data else "")
+        )
+    if not dcf_data:
+        st.caption("Clique em carregar para consultar os arquivos oficiais. Nada é baixado automaticamente ao abrir a página.")
+    elif not dcf_data.get("rows"):
+        st.warning("A fonte CVM não retornou arquivos válidos nesta tentativa. Os demais módulos do Terminal B3 continuam disponíveis.")
+        for error in (dcf_data.get("errors") or [])[:3]:
+            st.caption(error)
+    else:
+        dcf_rows = dcf_data.get("rows") or []
+        dcf_coverage = dcf_data.get("coverage") or {}
+        dcf_metrics = st.columns(4)
+        dcf_metrics[0].metric("Empresas no universo", int(dcf_coverage.get("universe", len(dcf_rows))))
+        dcf_metrics[1].metric("Com 2+ anos de fluxo", int(dcf_coverage.get("with_two_or_more_fcf_years", 0)))
+        dcf_metrics[2].metric("Elegíveis ao cenário", int(dcf_coverage.get("eligible", 0)))
+        dcf_metrics[3].metric("Exercícios", " · ".join(map(str, dcf_data.get("years") or [])) or "—")
+        st.caption(
+            f"Fonte: {dcf_data.get('source') or 'CVM'} · coleta {dcf_data.get('updated_at') or 'indisponível'} · "
+            "DFP tem atualização semanal; esta base fundamentalista não é cotação em tempo real."
+        )
+        st.markdown(
+            "Fontes: [CVM · DFP](https://dados.cvm.gov.br/dataset/cia_aberta-doc-dfp) · "
+            "[BCB · Meta Selic](https://dadosabertos.bcb.gov.br/dataset/432-taxa-de-juros---meta-selic-definida-pelo-copom) · "
+            "Yahoo Finance para beta, ações e fechamento de mercado."
+        )
+
+        dcf_years = dcf_data.get("years") or []
+        dcf_audit_rows = []
+        for dcf_row in dcf_rows:
+            history_by_year = {item.get("year"): item.get("fcf_proxy") for item in dcf_row.get("history") or []}
+            audit = {
+                "Ativo": dcf_row.get("symbol"),
+                "Empresa": dcf_row.get("name"),
+                "Status": dcf_row.get("status"),
+            }
+            for year in dcf_years:
+                fcf = history_by_year.get(year)
+                audit[f"FCF {year} · R$ mi"] = round(fcf / 1_000_000, 1) if fcf is not None else "—"
+            audit["Ações · quantidade CVM reportada"] = int(dcf_row["shares_outstanding"]) if dcf_row.get("shares_outstanding") else "—"
+            audit["Dívida líquida · R$ mi"] = round(dcf_row["net_debt"] / 1_000_000, 1) if dcf_row.get("net_debt") is not None else "—"
+            dcf_audit_rows.append(audit)
+        st.dataframe(pd.DataFrame(dcf_audit_rows), hide_index=True, use_container_width=True)
+
+        dcf_eligible_rows = [row for row in dcf_rows if row.get("eligible")]
+        if not dcf_eligible_rows:
+            st.info("Ainda não há empresas com histórico de fluxo positivo suficiente para o cenário DCF.")
+        else:
+            dcf_symbols = [row["symbol"] for row in dcf_eligible_rows]
+            dcf_names = {row["symbol"]: row.get("name") or row["symbol"] for row in dcf_eligible_rows}
+            dcf_selected_symbol = st.selectbox(
+                "Empresa para o cenário DCF", dcf_symbols,
+                format_func=lambda symbol: f"{symbol} · {dcf_names.get(symbol, symbol)}",
+                key="terminal_b3_dcf_symbol",
+            )
+            dcf_selected = next(row for row in dcf_eligible_rows if row["symbol"] == dcf_selected_symbol)
+            dcf_market_key = f"terminal_b3_dcf_market_{dcf_selected_symbol}"
+            share_key = f"terminal_b3_dcf_shares_{dcf_selected_symbol}"
+            if st.button("Atualizar Selic e beta", key=f"terminal_b3_dcf_market_refresh_{dcf_selected_symbol}"):
+                _fetch_terminal_b3_dcf_market_inputs_cached.clear()
+                with st.spinner("Consultando a Meta Selic do BCB e estimando beta contra BOVA11..."):
+                    try:
+                        dcf_market = _fetch_terminal_b3_dcf_market_inputs_cached(dcf_selected.get("ticker") or "")
+                        st.session_state[dcf_market_key] = dcf_market
+                        if dcf_market.get("risk_free_pct") is not None:
+                            st.session_state[f"terminal_b3_dcf_rf_{dcf_selected_symbol}"] = float(dcf_market["risk_free_pct"])
+                        if dcf_market.get("beta") is not None:
+                            st.session_state[f"terminal_b3_dcf_beta_{dcf_selected_symbol}"] = float(dcf_market["beta"])
+                        if dcf_market.get("shares_outstanding") is not None:
+                            st.session_state[share_key] = float(dcf_market["shares_outstanding"]) / 1_000_000
+                    except Exception as exc:
+                        st.session_state[dcf_market_key] = {"error": type(exc).__name__}
+
+            dcf_market = st.session_state.get(dcf_market_key) or {}
+            rf_key = f"terminal_b3_dcf_rf_{dcf_selected_symbol}"
+            beta_key = f"terminal_b3_dcf_beta_{dcf_selected_symbol}"
+            if rf_key not in st.session_state:
+                st.session_state[rf_key] = float(dcf_market.get("risk_free_pct") or 0.0)
+            if beta_key not in st.session_state:
+                st.session_state[beta_key] = float(dcf_market.get("beta") if dcf_market.get("beta") is not None else 1.0)
+            if share_key not in st.session_state:
+                st.session_state[share_key] = float(dcf_market.get("shares_outstanding") or 0.0) / 1_000_000
+            dcf_controls = st.columns(6)
+            dcf_rf = dcf_controls[0].number_input(
+                "Selic · % a.a.", min_value=0.0, max_value=50.0, step=0.25,
+                key=rf_key, help="Proxy curto livre de risco; pode ser editado manualmente."
+            )
+            dcf_beta = dcf_controls[1].number_input(
+                "Beta", min_value=-2.0, max_value=5.0, step=0.05,
+                key=beta_key, help="Estimativa histórica vs BOVA11; se não carregada, 1,00 é premissa editável."
+            )
+            dcf_erp = dcf_controls[2].number_input(
+                "Prêmio de risco · %", min_value=0.0, max_value=20.0, value=6.0, step=0.25,
+                key="terminal_b3_dcf_erp", help="Premissa editável, não fornecida pela CVM/BCB."
+            )
+            dcf_growth = dcf_controls[3].number_input(
+                "Crescimento FCF · %", min_value=-50.0, max_value=50.0, value=0.0, step=0.5,
+                key="terminal_b3_dcf_growth"
+            )
+            dcf_terminal_growth = dcf_controls[4].number_input(
+                "Crescimento terminal · %", min_value=-2.0, max_value=10.0, value=3.0, step=0.25,
+                key="terminal_b3_dcf_terminal_growth"
+            )
+            dcf_shares_millions = dcf_controls[5].number_input(
+                "Ações em circulação · mi", min_value=0.0, max_value=100_000.0, step=1.0,
+                key=share_key, help="Yahoo Finance quando disponível; pode ser preenchido manualmente. Não usa a quantidade CVM sem validação de unidade."
+            )
+            dcf_shares = dcf_shares_millions * 1_000_000 if dcf_shares_millions > 0 else None
+            dcf_ke = dcf_rf + dcf_beta * dcf_erp
+            dcf_assumption_columns = st.columns(3)
+            dcf_assumption_columns[0].metric(
+                "Custo do capital próprio · CAPM", f"{dcf_ke:.2f}%" if dcf_rf > 0 else "—"
+            )
+            dcf_assumption_columns[1].caption(
+                f"Selic: {dcf_market.get('risk_free_date') or 'entrada manual / sem dado'} · "
+                f"{dcf_market.get('risk_free_source') or 'proxy curto do BCB'}"
+            )
+            dcf_assumption_columns[2].caption(
+                f"Beta: {dcf_market.get('beta_observations', 0)} retornos diários · "
+                f"{dcf_market.get('beta_source') or 'beta 1,00 é premissa se não carregado'} · ERP {dcf_erp:.2f}% é premissa"
+            )
+
+            from execution.terminal_b3_dcf import build_dcf_sensitivity, calculate_dcf_scenario
+
+            dcf_scenario = calculate_dcf_scenario(
+                dcf_selected.get("history") or [], dcf_shares,
+                cost_of_equity_pct=dcf_ke if dcf_rf > 0 else 0,
+                forecast_growth_pct=dcf_growth,
+                terminal_growth_pct=dcf_terminal_growth,
+            )
+            if dcf_rf <= 0:
+                st.warning("Carregue a Selic do BCB ou informe manualmente uma taxa livre de risco positiva antes de calcular o DCF.")
+            elif dcf_scenario.get("equity_value") is None:
+                st.warning(dcf_scenario.get("status") or "Cenário sem dados suficientes.")
+            else:
+                market_row = next(
+                    (row for row in (report.get("rows") or []) if row.get("symbol") == dcf_selected_symbol),
+                    {},
+                )
+                market_price = market_row.get("price")
+                implied_return = (
+                    (dcf_scenario["value_per_share"] / market_price - 1) * 100
+                    if dcf_scenario.get("value_per_share") is not None and market_price and market_price > 0 else None
+                )
+                dcf_value_metrics = st.columns(4)
+                dcf_value_metrics[0].metric("Valor do equity · R$ bi", f"{dcf_scenario['equity_value'] / 1_000_000_000:.2f}")
+                dcf_value_metrics[1].metric(
+                    "Valor equivalente · R$/ação",
+                    f"R$ {dcf_scenario['value_per_share']:.2f}" if dcf_scenario.get("value_per_share") is not None else "—",
+                )
+                dcf_value_metrics[2].metric(
+                    "Último preço · R$", f"R$ {market_price:.2f}" if market_price else "—",
+                    delta=f"{implied_return:+.1f}% implícito" if implied_return is not None else None,
+                )
+                dcf_value_metrics[3].metric("Terminal no valor presente", f"{dcf_scenario['terminal_share_pct']:.1f}%")
+                st.caption(
+                    f"Preço de mercado do relatório: {market_row.get('last_date') or 'sem data'} · "
+                    f"FCF base: R$ {dcf_scenario['base_fcf'] / 1_000_000:.1f} mi · "
+                    f"ações usadas: {dcf_shares_millions:.1f} mi ({dcf_market.get('shares_source') or 'entrada manual'}). "
+                    f"A quantidade CVM bruta de {dcf_selected.get('shares_as_of') or 'data indisponível'} é mostrada apenas para conferência."
+                )
+                projection_rows = [
+                    {"Período": str(item["year"]), "FCF projetado · R$ mi": item["fcf"] / 1_000_000,
+                     "Valor presente · R$ mi": item["present_value"] / 1_000_000}
+                    for item in dcf_scenario["projections"]
+                ]
+                st.dataframe(pd.DataFrame(projection_rows), hide_index=True, use_container_width=True)
+                sensitivity_rows = build_dcf_sensitivity(
+                    dcf_selected.get("history") or [], dcf_shares,
+                    cost_of_equity_pct=dcf_ke,
+                    terminal_growth_pct=dcf_terminal_growth,
+                    forecast_growth_pct=dcf_growth,
+                )
+                sensitivity_display = []
+                for sensitivity in sensitivity_rows:
+                    sensitivity_display.append({
+                        key: (f"R$ {value:.2f}" if key != "Ke · %" and value is not None else ("—" if value is None else f"{value:.2f}%"))
+                        for key, value in sensitivity.items()
+                    })
+                st.markdown("#### Sensibilidade · valor equivalente por ação")
+                st.dataframe(pd.DataFrame(sensitivity_display), hide_index=True, use_container_width=True)
+                st.caption(
+                    "DCF exploratório: valor presente dos fluxos projetados + valor terminal, descontados pelo custo do capital próprio (CAPM). "
+                    "FCF histórico = fluxo operacional − CAPEX; emissões/amortizações de dívida não entram no proxy, portanto dívida líquida é exibida apenas como contexto. "
+                    "O valor terminal pode dominar o resultado; crescimento, ERP e beta são premissas/estimativas, não previsão. Bancos e serviços financeiros foram excluídos. "
+                    "Não é recomendação nem preço-alvo validado; direitos econômicos entre classes de ações podem divergir."
+                )
+        if dcf_data.get("errors"):
+            st.warning(f"Cobertura CVM parcial em {len(dcf_data['errors'])} ativo(s); campos ausentes permanecem vazios.")
 
     sector_rows = report.get("sectors") or []
     asset_rows = report.get("rows") or []
