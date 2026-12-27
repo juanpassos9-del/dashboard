@@ -199,3 +199,86 @@ def test_quarterly_profit_growth_compares_same_calendar_quarter():
     assert rows[0]["price"] is None
 
 
+def _annual_dre(incomes, revenues, start_year=2023):
+    return [
+        {
+            "endDate": f"{start_year + index}-12-31",
+            "netIncome": income,
+            "totalRevenue": revenue,
+            "consolidationType": "consolidated",
+        }
+        for index, (income, revenue) in enumerate(zip(incomes, revenues))
+    ]
+
+
+def test_fundamental_screen_ranks_dre_factors_and_explains_top_company():
+    observations = [
+        {"asset": {"symbol": "AAA3", "name": "Alpha", "sector": "Bancos"}, "rows": _annual_dre([100, 150, 220], [1000, 1100, 1200]), "source": "Yahoo"},
+        {"asset": {"symbol": "BBB3", "name": "Beta", "sector": "Bancos"}, "rows": _annual_dre([100, 110, 115], [1000, 1080, 1150]), "source": "Brapi"},
+        {"asset": {"symbol": "CCC3", "name": "Gamma", "sector": "Bancos"}, "rows": _annual_dre([120, 90, 80], [1000, 950, 930]), "source": "Yahoo"},
+    ]
+
+    result = terminal_b3.build_fundamental_screen(observations, as_of="2026-12-27")
+
+    leader = result["rows"][0]
+    assert leader["symbol"] == "AAA3"
+    assert leader["score"] == pytest.approx(leader["quality_score"] * 0.40 + leader["growth_score"] * 0.35 + leader["trajectory_score"] * 0.25)
+    assert leader["classification"] == "Fundamentos fortes"
+    assert leader["comparison_basis"] == "Setor"
+    assert leader["income_growth_yoy"] == pytest.approx((220 / 150 - 1) * 100)
+    assert "Lucro" in " ".join(leader["drivers"])
+    assert result["coverage"] == {"available": 3, "universe": 3}
+
+
+def test_fundamental_screen_handles_turnarounds_losses_and_small_coverage():
+    assert terminal_b3._earnings_change_index(50, -50) == 100
+    assert terminal_b3._earnings_change_index(-50, 50) == 0
+    assert terminal_b3._earnings_change_index(-50, -100) == 75
+    assert terminal_b3._earnings_change_index(-50, 0) == 0
+
+    result = terminal_b3.build_fundamental_screen([
+        {"asset": {"symbol": "AAA3", "sector": "Bancos"}, "rows": _annual_dre([10, 20, 30], [100, 120, 140])},
+        {"asset": {"symbol": "BBB3", "sector": "Bancos"}, "rows": _annual_dre([10, 20], [100, 120])},
+    ], as_of="2026-12-27")
+
+    by_symbol = {row["symbol"]: row for row in result["rows"]}
+    assert by_symbol["AAA3"]["score"] is None
+    assert by_symbol["AAA3"]["classification"] == "Cobertura insuficiente"
+    assert by_symbol["BBB3"]["classification"] == "Histórico curto"
+
+
+def test_fundamental_screen_flags_stale_period_and_negative_latest_profit():
+    result = terminal_b3.build_fundamental_screen([
+        {"asset": {"symbol": "OLD3", "sector": "Bancos"}, "rows": _annual_dre([10, 15, 20], [100, 120, 140], start_year=2020)},
+        {"asset": {"symbol": "LOSS3", "sector": "Bancos"}, "rows": _annual_dre([20, 10, -5], [100, 100, 90])},
+        {"asset": {"symbol": "GOOD3", "sector": "Bancos"}, "rows": _annual_dre([10, 15, 20], [100, 120, 140])},
+    ], as_of="2026-12-27")
+
+    by_symbol = {row["symbol"]: row for row in result["rows"]}
+    assert by_symbol["OLD3"]["classification"] == "DRE desatualizada"
+    assert by_symbol["LOSS3"]["classification"] == "Lucro negativo"
+    assert by_symbol["LOSS3"]["score"] is None
+    assert by_symbol["GOOD3"]["classification"] == "Cobertura insuficiente"
+
+
+def test_fundamental_download_only_requests_annual_dre_for_operating_stocks(monkeypatch):
+    monkeypatch.setattr(terminal_b3, "ASSET_UNIVERSE", [
+        {"symbol": "AAA3", "ticker": "AAA3.SA", "name": "A", "class": "Ação", "sector": "Bancos"},
+        {"symbol": "BBB3", "ticker": "BBB3.SA", "name": "B", "class": "Ação", "sector": "Bancos"},
+        {"symbol": "CCC3", "ticker": "CCC3.SA", "name": "C", "class": "Ação", "sector": "Bancos"},
+        {"symbol": "ETF11", "ticker": "ETF11.SA", "name": "ETF", "class": "ETF", "sector": "Índice"},
+    ])
+    calls = []
+
+    def fake_fetch(symbol, ticker, period, api_key):
+        calls.append((symbol, period, api_key))
+        return _annual_dre([10, 15, 20], [100, 120, 140]), "Yahoo", None
+
+    monkeypatch.setattr(terminal_b3, "fetch_income_statement", fake_fetch)
+    result = terminal_b3.download_fundamental_screen("test-key", as_of="2026-12-27")
+
+    assert calls == [("AAA3", "annual", "test-key"), ("BBB3", "annual", "test-key"), ("CCC3", "annual", "test-key")]
+    assert result["coverage"] == {"available": 3, "universe": 3}
+    assert result["sources"] == ["Yahoo"]
+
+

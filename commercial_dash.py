@@ -13728,6 +13728,14 @@ def _fetch_terminal_b3_profit_price_cached(symbol: str, ticker: str, period: str
     )
 
 
+@st.cache_data(ttl=21600, show_spinner=False)
+def _fetch_terminal_b3_fundamental_screen_cached(has_brapi_key: bool):
+    from execution.terminal_b3 import download_fundamental_screen
+
+    api_key = _get_secret_value("BRAPI_API_KEY", "BRAPI_TOKEN")
+    return download_fundamental_screen(api_key=api_key if has_brapi_key else "")
+
+
 @st.cache_data(ttl=900, show_spinner=False)
 def _fetch_gamma_cached(underlying: str, cache_schema: str = "gamma-chain-v3"):
     from execution.gamma_zones import fetch_options
@@ -14790,6 +14798,118 @@ def pagina_terminal_b3():
                 st.info("A fonte ainda não forneceu períodos suficientes para a comparação.")
     else:
         st.caption("Escolha uma ação e a frequência da demonstração; o histórico fundamentalista só é consultado ao clicar em Gerar gráfico.")
+
+    st.markdown("### Screening fundamentalista determinístico")
+    st.caption("Ranking adicional de ações por consistência do lucro, margem líquida e evolução de lucro/receita. A cotação entra apenas como contexto separado.")
+    screen_button = st.button(
+        "Atualizar screening fundamentalista",
+        key="terminal_b3_fundamental_screen_refresh",
+        help="Consulta a DRE anual das ações da amostra. O resultado fica em cache por até 6 horas.",
+    )
+    fundamental_screen_key = "terminal_b3_fundamental_screen"
+    if screen_button:
+        previous_screen = (st.session_state.get(fundamental_screen_key) or {}).get("data")
+        _fetch_terminal_b3_fundamental_screen_cached.clear()
+        with st.spinner("Coletando DRE anual das ações da amostra e calculando os fatores..."):
+            try:
+                has_brapi_key = bool(_get_secret_value("BRAPI_API_KEY", "BRAPI_TOKEN"))
+                screen_data = _fetch_terminal_b3_fundamental_screen_cached(has_brapi_key)
+                st.session_state[fundamental_screen_key] = {"data": screen_data}
+            except Exception as exc:
+                st.session_state[fundamental_screen_key] = {"data": previous_screen, "error": type(exc).__name__}
+
+    screen_state = st.session_state.get(fundamental_screen_key) or {}
+    screen_data = screen_state.get("data") or {}
+    if screen_state.get("error"):
+        st.warning(f"Falha ao atualizar o screening ({screen_state['error']})." + (" Mantive o último resultado disponível." if screen_data else ""))
+    if not screen_data:
+        st.caption("Clique em atualizar para calcular o ranking com as demonstrações anuais disponíveis. Nenhuma coleta fundamentalista é iniciada automaticamente.")
+    else:
+        screen_rows = screen_data.get("rows") or []
+        screen_coverage = screen_data.get("coverage") or {}
+        latest_fiscal_period = max((row.get("latest_period") for row in screen_rows if row.get("latest_period")), default="—")
+        summary_metrics = st.columns(4)
+        summary_metrics[0].metric("DRE válida", f"{screen_coverage.get('available', 0)}/{screen_coverage.get('universe', 0)}")
+        summary_metrics[1].metric("Fundamentos fortes", int(screen_data.get("favorable", 0)))
+        summary_metrics[2].metric("Atenção / lucro negativo", int(screen_data.get("attention", 0)))
+        summary_metrics[3].metric("Último exercício", latest_fiscal_period)
+        st.caption(
+            f"Coleta: {screen_data.get('updated_at') or 'horário indisponível'} · "
+            f"fontes observadas: {', '.join(screen_data.get('sources') or []) or 'nenhuma DRE retornada'}."
+        )
+
+        screen_filter_cols = st.columns(2)
+        screen_sectors = ["Todos os setores"] + sorted({row.get("sector", "Sem setor") for row in screen_rows})
+        screen_labels = ["Todas as leituras"] + sorted({row.get("classification", "Dados insuficientes") for row in screen_rows})
+        selected_screen_sector = screen_filter_cols[0].selectbox(
+            "Setor do screening", screen_sectors, key="terminal_b3_fundamental_sector",
+        )
+        selected_screen_label = screen_filter_cols[1].selectbox(
+            "Leitura fundamental", screen_labels, key="terminal_b3_fundamental_label",
+        )
+        visible_screen_rows = [
+            row for row in screen_rows
+            if (selected_screen_sector == "Todos os setores" or row.get("sector") == selected_screen_sector)
+            and (selected_screen_label == "Todas as leituras" or row.get("classification") == selected_screen_label)
+        ]
+        price_context = {row.get("symbol"): row for row in (report.get("rows") or [])}
+        display_rows = []
+        for row in visible_screen_rows:
+            price_row = price_context.get(row.get("symbol"), {})
+            display_rows.append({
+                "Ativo": row.get("symbol"),
+                "Empresa": row.get("name"),
+                "Setor": row.get("sector"),
+                "Leitura": row.get("classification"),
+                "Score · 0–100": round(row["score"], 1) if row.get("score") is not None else "—",
+                "Fatores disponíveis": row.get("factor_coverage", 0),
+                "Qualidade": round(row["quality_score"], 1) if row.get("quality_score") is not None else "—",
+                "Crescimento": round(row["growth_score"], 1) if row.get("growth_score") is not None else "—",
+                "Trajetória": round(row["trajectory_score"], 1) if row.get("trajectory_score") is not None else "—",
+                "Lucro · R$ bi": round(row["latest_net_income"] / 1_000_000_000, 2) if row.get("latest_net_income") is not None else "—",
+                "Lucro a/a": f"{row['income_growth_yoy']:+.1f}%" if row.get("income_growth_yoy") is not None else "—",
+                "Receita a/a": f"{row['revenue_growth_yoy']:+.1f}%" if row.get("revenue_growth_yoy") is not None else "—",
+                "Margem líquida": f"{row['latest_net_margin']:+.1f}%" if row.get("latest_net_margin") is not None else "—",
+                "Exercício": row.get("latest_period") or "—",
+                "Comparação": row.get("comparison_basis") or "—",
+                "Tendência · preço": price_row.get("trend", "—"),
+                "Força vs BOVA · 21p": f"{price_row['relative_21d']:+.2f} p.p." if price_row.get("relative_21d") is not None else "—",
+                "Fonte DRE": row.get("income_source") or "—",
+            })
+        if display_rows:
+            st.dataframe(pd.DataFrame(display_rows), hide_index=True, use_container_width=True)
+            selected_screen_symbol = st.selectbox(
+                "Entenda a leitura de uma empresa",
+                [row["symbol"] for row in visible_screen_rows],
+                format_func=lambda symbol: f"{symbol} · {next((row['name'] for row in visible_screen_rows if row['symbol'] == symbol), symbol)}",
+                key="terminal_b3_fundamental_detail_symbol",
+            )
+            selected_screen_row = next(row for row in visible_screen_rows if row["symbol"] == selected_screen_symbol)
+            detail_cols = st.columns(3)
+            detail_cols[0].metric("Qualidade", f"{selected_screen_row['quality_score']:.1f}" if selected_screen_row.get("quality_score") is not None else "—")
+            detail_cols[1].metric("Crescimento", f"{selected_screen_row['growth_score']:.1f}" if selected_screen_row.get("growth_score") is not None else "—")
+            detail_cols[2].metric("Trajetória", f"{selected_screen_row['trajectory_score']:.1f}" if selected_screen_row.get("trajectory_score") is not None else "—")
+            if selected_screen_row.get("drivers"):
+                st.markdown("**Fatores observados**")
+                st.write(" · ".join(selected_screen_row["drivers"]))
+            st.caption(
+                f"Base: {selected_screen_row.get('income_source') or 'indisponível'} · "
+                f"fim do último período fiscal {selected_screen_row.get('latest_period') or 'indisponível'} "
+                f"({selected_screen_row.get('period_age_days') if selected_screen_row.get('period_age_days') is not None else 'idade indisponível'} dias desde o fechamento fiscal) · "
+                f"comparação: {selected_screen_row.get('comparison_basis') or 'indisponível'}."
+            )
+            if selected_screen_row.get("source_note"):
+                st.caption(selected_screen_row["source_note"])
+        else:
+            st.info("Nenhuma empresa corresponde aos filtros selecionados.")
+        st.caption(
+            "Score determinístico: qualidade 40% (consistência do lucro e margem), crescimento 35% "
+            "(mudança do lucro e receita) e trajetória 25% (mudança da margem e lucro atual). Cada fator é ranqueado por percentil; "
+            "a tabela mostra quantos dos 5 fatores têm dado válido; exige ao menos 3 e pares elegíveis. Usa pares do setor com pelo menos 3 empresas e, abaixo disso, o universo elegível. Score não é probabilidade nem recomendação. "
+            "Esta primeira camada usa DRE anual; não inclui valuation, dívida, ROE/ROIC ou fluxo de caixa sem cobertura validada."
+        )
+        if screen_data.get("errors"):
+            st.warning(f"DRE indisponível para {len(screen_data['errors'])} empresa(s); elas permanecem visíveis como cobertura insuficiente.")
 
     sector_rows = report.get("sectors") or []
     asset_rows = report.get("rows") or []

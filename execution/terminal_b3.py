@@ -265,6 +265,224 @@ def download_profit_vs_price(symbol: str, ticker: str, period: str = "annual", a
     }
 
 
+FUNDAMENTAL_MIN_PERIODS = 3
+FUNDAMENTAL_STALE_DAYS = 550
+
+
+def _rank_percentile(value: float, peers: list[float]) -> float | None:
+    valid = [item for item in peers if math.isfinite(item)]
+    if not valid:
+        return None
+    below = sum(item < value for item in valid)
+    equal = sum(item == value for item in valid)
+    return (below + equal / 2) / len(valid) * 100
+
+
+def _weighted_score(values: list[tuple[float | None, float]]) -> float | None:
+    available = [(float(value), weight) for value, weight in values if value is not None and math.isfinite(float(value))]
+    total_weight = sum(weight for _, weight in available)
+    if not total_weight:
+        return None
+    return sum(value * weight for value, weight in available) / total_weight
+
+
+def _earnings_change_index(current: float, prior: float) -> float:
+    """Bounded, monotonic comparison that also handles loss-to-profit turns."""
+    if prior > 0 and current > 0:
+        growth = current / prior - 1
+        return 50 + 50 * max(-1.0, min(1.0, growth))
+    if prior > 0:
+        return 0.0
+    if current > 0:
+        return 100.0
+    if prior == 0 and current == 0:
+        return 50.0
+    if prior == 0:
+        return 0.0
+    loss_improvement = (abs(prior) - abs(current)) / abs(prior) if prior else 0.0
+    return 50 + 50 * max(-1.0, min(1.0, loss_improvement))
+
+
+def _fundamental_label(row: dict[str, Any]) -> str:
+    if row["periods"] < FUNDAMENTAL_MIN_PERIODS:
+        return "Histórico curto"
+    if row["period_age_days"] is None or row["period_age_days"] > FUNDAMENTAL_STALE_DAYS:
+        return "DRE desatualizada"
+    if row["latest_net_income"] is not None and row["latest_net_income"] <= 0:
+        return "Lucro negativo"
+    if row.get("factor_coverage", 0) < 3:
+        return "Dados insuficientes"
+    if not row.get("comparison_ready"):
+        return "Cobertura insuficiente"
+    if row["score"] is None:
+        return "Dados insuficientes"
+    if row["score"] >= 70 and (row["profit_consistency"] or 0) >= 66.7 and (row["latest_net_margin"] is None or row["latest_net_margin"] > 0):
+        return "Fundamentos fortes"
+    if row["score"] < 40 or (row["latest_net_margin"] is not None and row["latest_net_margin"] < 0):
+        return "Atenção fundamental"
+    return "Fundamentos mistos"
+
+
+def build_fundamental_screen(
+    observations: list[dict[str, Any]],
+    *,
+    as_of: str | pd.Timestamp | None = None,
+) -> dict[str, Any]:
+    """Build an explainable DRE-only, sector-relative screen for B3 operating companies."""
+    reference_date = pd.Timestamp(as_of or pd.Timestamp.now(tz="UTC").date()).tz_localize(None).normalize()
+    rows: list[dict[str, Any]] = []
+    for observation in observations:
+        asset = observation.get("asset") or observation
+        raw_rows = observation.get("rows") or []
+        series = build_profit_price_series(raw_rows, pd.DataFrame(), period="annual")
+        annual_rows = series.get("rows") or []
+        # Keep one reported record per fiscal year, preferring the latest period date.
+        by_year: dict[int, dict[str, Any]] = {}
+        for item in annual_rows:
+            year = pd.Timestamp(item["period_end"]).year
+            if year not in by_year or item["period_end"] > by_year[year]["period_end"]:
+                by_year[year] = item
+        annual_rows = [by_year[year] for year in sorted(by_year)]
+        recent = annual_rows[-3:]
+        latest = recent[-1] if recent else {}
+        prior = recent[-2] if len(recent) >= 2 else {}
+        latest_income = _finite(latest.get("net_income"))
+        latest_revenue = _finite(latest.get("revenue"))
+        latest_margin = latest_income / latest_revenue * 100 if latest_income is not None and latest_revenue is not None and latest_revenue > 0 else None
+        prior_income = _finite(prior.get("net_income"))
+        prior_revenue = _finite(prior.get("revenue"))
+        prior_margin = prior_income / prior_revenue * 100 if prior_income is not None and prior_revenue is not None and prior_revenue > 0 else None
+        income_delta_index = _earnings_change_index(latest_income, prior_income) if latest_income is not None and prior_income is not None else None
+        income_growth = (latest_income / prior_income - 1) * 100 if latest_income is not None and prior_income is not None and prior_income > 0 else None
+        revenue_growth = (latest_revenue / prior_revenue - 1) * 100 if latest_revenue is not None and prior_revenue is not None and prior_revenue > 0 else None
+        margin_change = latest_margin - prior_margin if latest_margin is not None and prior_margin is not None else None
+        positive_periods = sum(1 for item in recent if item.get("net_income") is not None and item["net_income"] > 0)
+        consistency = positive_periods / len(recent) * 100 if recent else None
+        factor_coverage = sum(value is not None for value in (consistency, latest_margin, income_delta_index, revenue_growth, margin_change))
+        period_age = None
+        if latest.get("period_end"):
+            period_age = (reference_date - pd.Timestamp(latest["period_end"]).normalize()).days
+        asset_info = {
+            "symbol": str(asset.get("symbol") or ""),
+            "ticker": str(asset.get("ticker") or ""),
+            "name": str(asset.get("name") or asset.get("symbol") or ""),
+            "sector": str(asset.get("sector") or "Sem setor"),
+            "income_source": str(observation.get("source") or "Fonte não identificada"),
+            "source_note": observation.get("source_note"),
+            "consolidation": series.get("consolidation"),
+            "periods": len(annual_rows),
+            "recent_periods": [item.get("period_end") for item in recent],
+            "latest_period": latest.get("period_end"),
+            "period_age_days": period_age if period_age is not None and period_age >= 0 else None,
+            "latest_net_income": latest_income,
+            "prior_net_income": prior_income,
+            "latest_revenue": latest_revenue,
+            "latest_net_margin": latest_margin,
+            "income_growth_yoy": income_growth,
+            "revenue_growth_yoy": revenue_growth,
+            "income_change_index": income_delta_index,
+            "margin_change_pp": margin_change,
+            "profit_consistency": consistency,
+            "factor_coverage": factor_coverage,
+            "_rankable": len(annual_rows) >= FUNDAMENTAL_MIN_PERIODS and factor_coverage >= 3 and period_age is not None and 0 <= period_age <= FUNDAMENTAL_STALE_DAYS,
+        }
+        rows.append(asset_info)
+
+    ranked_rows = [row for row in rows if row["_rankable"]]
+    metric_keys = ("profit_consistency", "latest_net_margin", "income_change_index", "revenue_growth_yoy", "margin_change_pp")
+    comparison_ready = len(ranked_rows) >= 3
+    for row in ranked_rows:
+        row["comparison_ready"] = comparison_ready
+        sector_peers = [peer for peer in ranked_rows if peer["sector"] == row["sector"]]
+        row["comparison_basis"] = "Setor" if len(sector_peers) >= 3 else "Universo B3"
+        for metric in metric_keys:
+            sector_values = [peer[metric] for peer in sector_peers if peer.get(metric) is not None]
+            universe_values = [peer[metric] for peer in ranked_rows if peer.get(metric) is not None]
+            pool = sector_values if len(sector_values) >= 3 else universe_values
+            value = row.get(metric)
+            row[f"{metric}_percentile"] = _rank_percentile(float(value), [float(item) for item in pool]) if value is not None else None
+
+        quality = _weighted_score([
+            (row.get("profit_consistency_percentile"), 0.55),
+            (row.get("latest_net_margin_percentile"), 0.45),
+        ])
+        growth = _weighted_score([
+            (row.get("income_change_index_percentile"), 0.60),
+            (row.get("revenue_growth_yoy_percentile"), 0.40),
+        ])
+        trajectory = _weighted_score([
+            (row.get("margin_change_pp_percentile"), 0.65),
+            (100.0 if row.get("latest_net_income") is not None and row["latest_net_income"] > 0 else 0.0, 0.35),
+        ])
+        row["quality_score"] = quality
+        row["growth_score"] = growth
+        row["trajectory_score"] = trajectory
+        row["score"] = _weighted_score([(quality, 0.40), (growth, 0.35), (trajectory, 0.25)])
+        if not comparison_ready:
+            row.update({"quality_score": None, "growth_score": None, "trajectory_score": None, "score": None})
+
+    for row in rows:
+        if not row.get("_rankable"):
+            row.update({"comparison_basis": "Sem pares suficientes", "quality_score": None, "growth_score": None, "trajectory_score": None, "score": None, "comparison_ready": comparison_ready})
+        row["classification"] = _fundamental_label(row)
+        drivers = []
+        if row.get("profit_consistency") is not None:
+            drivers.append(f"Lucro positivo em {int(round(row['profit_consistency'] / 100 * min(row['periods'], 3)))}/{min(row['periods'], 3)} últimos exercícios")
+        if row.get("latest_net_margin") is not None:
+            drivers.append(f"Margem líquida {row['latest_net_margin']:+.1f}%")
+        if row.get("income_growth_yoy") is not None:
+            drivers.append(f"Lucro {row['income_growth_yoy']:+.1f}% a/a")
+        elif row.get("income_change_index") is not None:
+            current = row.get("latest_net_income") or 0
+            prior_income = row.get("prior_net_income") or 0
+            if current > 0 and prior_income <= 0:
+                drivers.append("Lucro saiu de prejuízo para positivo")
+            elif current <= 0 and prior_income > 0:
+                drivers.append("Lucro virou prejuízo")
+            elif current <= 0 and prior_income <= 0 and abs(current) < abs(prior_income):
+                drivers.append("Prejuízo anual diminuiu")
+            elif current <= 0 and prior_income <= 0:
+                drivers.append("Prejuízo anual aumentou ou permaneceu")
+        if row.get("revenue_growth_yoy") is not None:
+            drivers.append(f"Receita {row['revenue_growth_yoy']:+.1f}% a/a")
+        if row.get("margin_change_pp") is not None:
+            drivers.append(f"Margem mudou {row['margin_change_pp']:+.1f} p.p.")
+        row["drivers"] = drivers
+        row.pop("_rankable", None)
+        row.pop("comparison_ready", None)
+
+    rows.sort(key=lambda row: (row.get("score") is not None, row.get("score") if row.get("score") is not None else -1), reverse=True)
+    return {
+        "rows": rows,
+        "coverage": {"available": len(ranked_rows), "universe": len(rows)},
+        "favorable": sum(row["classification"] == "Fundamentos fortes" for row in rows),
+        "attention": sum(row["classification"] in {"Atenção fundamental", "Lucro negativo"} for row in rows),
+        "as_of": reference_date.date().isoformat(),
+        "model": "DRE anual · percentis setoriais/universo",
+    }
+
+
+def download_fundamental_screen(api_key: str = "", *, as_of: str | pd.Timestamp | None = None) -> dict[str, Any]:
+    """Collect annual DREs on demand for the stock universe and score available data."""
+    observations = []
+    errors = []
+    assets = [item for item in ASSET_UNIVERSE if item.get("class") == "Ação"]
+    for asset in assets:
+        try:
+            income_rows, source, note = fetch_income_statement(asset["symbol"], asset["ticker"], "annual", api_key)
+            observations.append({"asset": asset, "rows": income_rows, "source": source, "source_note": note})
+            if not income_rows:
+                errors.append(f"{asset['symbol']}: DRE indisponível")
+        except Exception as exc:
+            observations.append({"asset": asset, "rows": [], "source": "", "source_note": type(exc).__name__})
+            errors.append(f"{asset['symbol']}: {type(exc).__name__}")
+    result = build_fundamental_screen(observations, as_of=as_of)
+    result["errors"] = errors
+    result["sources"] = sorted({row["income_source"] for row in result["rows"] if row.get("income_source") and row["income_source"] != "Fonte não identificada"})
+    result["updated_at"] = pd.Timestamp.now(tz="UTC").isoformat()
+    return result
+
+
 def _valid_closes(frame: pd.DataFrame) -> pd.Series:
     if frame is None or frame.empty or "Close" not in frame:
         return pd.Series(dtype=float)
