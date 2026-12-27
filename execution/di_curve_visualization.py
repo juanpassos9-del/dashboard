@@ -72,72 +72,41 @@ def summarize_di_curve(contracts: list[dict[str, Any]], *, as_of: date | None = 
     }
 
 
-def _saucer_mesh(center_rate: float, center_tenor: float, radius: float, thickness: float, *, segments: int = 32):
-    radii = (0.0, 0.24, 0.48, 0.72, 0.88, 1.0)
-    profile = (0.0, -0.08, -0.15, -0.05, 0.22, 0.48)
+def _hollow_ring_mesh(rate: float, radius: float, *, segments: int = 48, tube_segments: int = 10):
+    tube_radius = max(0.01, min(0.09, radius * 0.06))
+    vertical_radius = max(0.025, min(0.08, tube_radius * 0.75))
     xs: list[float] = []
     ys: list[float] = []
     zs: list[float] = []
-    top_start = 0
-    for radial_index, radial in enumerate(radii):
-        for segment in range(segments):
-            angle = 2 * math.pi * segment / segments
-            xs.append(center_rate + radius * radial * math.cos(angle))
-            ys.append(radius * radial * math.sin(angle))
-            zs.append(center_tenor + thickness * profile[radial_index])
-
-    bottom_start = len(xs)
-    for radial_index, radial in enumerate(radii):
-        for segment in range(segments):
-            angle = 2 * math.pi * segment / segments
-            xs.append(center_rate + radius * radial * math.cos(angle))
-            ys.append(radius * radial * math.sin(angle))
-            zs.append(center_tenor - thickness * profile[radial_index])
-
     first: list[int] = []
     second: list[int] = []
     third: list[int] = []
 
-    def add_surface(start: int, reverse: bool = False) -> None:
-        for segment in range(segments):
-            nxt = (segment + 1) % segments
-            a, b = start + segment, start + segments + segment
-            c, d = start + nxt, start + segments + nxt
-            triangles = ((a, c, d), (a, d, b))
-            if reverse:
-                triangles = tuple((left, right, middle) for left, middle, right in triangles)
-            for triangle in triangles:
-                first.append(triangle[0])
-                second.append(triangle[1])
-                third.append(triangle[2])
-        for radial_index in range(1, len(radii) - 1):
-            inner = start + radial_index * segments
-            outer = start + (radial_index + 1) * segments
-            for segment in range(segments):
-                nxt = (segment + 1) % segments
-                triangles = ((inner + segment, inner + nxt, outer + nxt), (inner + segment, outer + nxt, outer + segment))
-                if reverse:
-                    triangles = tuple((left, right, middle) for left, middle, right in triangles)
-                for triangle in triangles:
-                    first.append(triangle[0])
-                    second.append(triangle[1])
-                    third.append(triangle[2])
+    for major_index in range(segments):
+        major_angle = 2 * math.pi * major_index / segments
+        for tube_index in range(tube_segments):
+            tube_angle = 2 * math.pi * tube_index / tube_segments
+            radial = radius + tube_radius * math.cos(tube_angle)
+            xs.append(radial * math.cos(major_angle))
+            ys.append(radial * math.sin(major_angle))
+            zs.append(rate + vertical_radius * math.sin(tube_angle))
 
-    add_surface(top_start)
-    add_surface(bottom_start, reverse=True)
-    top_outer = top_start + (len(radii) - 1) * segments
-    bottom_outer = bottom_start + (len(radii) - 1) * segments
-    for segment in range(segments):
-        nxt = (segment + 1) % segments
-        for triangle in ((top_outer + segment, top_outer + nxt, bottom_outer + nxt), (top_outer + segment, bottom_outer + nxt, bottom_outer + segment)):
-            first.append(triangle[0])
-            second.append(triangle[1])
-            third.append(triangle[2])
-    return xs, ys, zs, first, second, third
+    for major_index in range(segments):
+        next_major = (major_index + 1) % segments
+        for tube_index in range(tube_segments):
+            next_tube = (tube_index + 1) % tube_segments
+            a = major_index * tube_segments + tube_index
+            b = next_major * tube_segments + tube_index
+            c = next_major * tube_segments + next_tube
+            d = major_index * tube_segments + next_tube
+            first.extend((a, a))
+            second.extend((b, c))
+            third.extend((c, d))
+    return xs, ys, zs, first, second, third, tube_radius, vertical_radius
 
 
-def build_di_stacked_disc_figure(contracts: list[dict[str, Any]], *, as_of: date | None = None):
-    """Build a 3D stack where disc centers trace yield and disc size encodes tenor."""
+def build_di_stacked_ring_figure(contracts: list[dict[str, Any]], *, as_of: date | None = None):
+    """Build hollow concentric DI rings elevated at each observed yield."""
     import plotly.graph_objects as go
 
     summary = summarize_di_curve(contracts, as_of=as_of)
@@ -146,25 +115,20 @@ def build_di_stacked_disc_figure(contracts: list[dict[str, Any]], *, as_of: date
     if not rows:
         return figure
 
-    max_tenor = max(row["tenor_years"] for row in rows) or 1.0
-    rates = [row["rate"] for row in rows]
     tenors = [row["tenor_years"] for row in rows]
-    radii = [0.07 + 0.31 * (max(0.0, min(1.0, tenor / max_tenor)) ** 0.72) for tenor in tenors]
+    max_tenor = max(tenors) or 1.0
+    radii = [0.14 + 0.86 * math.sqrt(max(0.0, tenor / max_tenor)) for tenor in tenors]
+    tube_radii = []
+    vertical_radii = []
 
-    # The vertical separation follows actual maturity; local gaps keep the saucer rims stacked.
-    for index, row in enumerate(rows):
-        neighbors = []
-        if index:
-            neighbors.append(tenors[index] - tenors[index - 1])
-        if index + 1 < len(rows):
-            neighbors.append(tenors[index + 1] - tenors[index])
-        nearest_gap = min((gap for gap in neighbors if gap > 0), default=0.12)
-        thickness = min(max(radii[index] * 0.38, 0.025), nearest_gap * 0.82)
-        xs, ys, zs, ii, jj, kk = _saucer_mesh(row["rate"], row["tenor_years"], radii[index], thickness)
+    for row, radius in zip(rows, radii):
+        xs, ys, zs, ii, jj, kk, tube_radius, vertical_radius = _hollow_ring_mesh(row["rate"], radius)
+        tube_radii.append(tube_radius)
+        vertical_radii.append(vertical_radius)
         figure.add_trace(go.Mesh3d(
             x=xs, y=ys, z=zs, i=ii, j=jj, k=kk,
             color=_STATUS_COLORS[row["market_status"]],
-            opacity=0.9,
+            opacity=0.86,
             flatshading=False,
             lighting={"ambient": 0.48, "diffuse": 0.78, "specular": 0.75, "roughness": 0.32, "fresnel": 0.22},
             lightposition={"x": 80, "y": -40, "z": 140},
@@ -172,14 +136,14 @@ def build_di_stacked_disc_figure(contracts: list[dict[str, Any]], *, as_of: date
             showlegend=False,
         ))
 
-    line_lift = [min(max(radii[index] * 0.38, 0.025), 0.04) for index in range(len(rows))]
+    curve_lifts = [vertical_radius * 1.05 for vertical_radius in vertical_radii]
     figure.add_trace(go.Scatter3d(
-        x=rates,
+        x=radii,
         y=[0.0] * len(rows),
-        z=[tenors[index] + line_lift[index] for index in range(len(rows))],
+        z=[row["rate"] + curve_lifts[index] for index, row in enumerate(rows)],
         mode="lines",
         line={"color": "#42f0d1", "width": 5},
-        name="Curva DI · centros observados",
+        name="Curva DI · vencimentos observados",
         hoverinfo="skip",
         showlegend=True,
     ))
@@ -198,11 +162,12 @@ def build_di_stacked_disc_figure(contracts: list[dict[str, Any]], *, as_of: date
         row["market_status"],
         f"{row.get('market_age_seconds'):.0f} s" if _number(row.get("market_age_seconds")) is not None else "idade indisponível",
         str(row.get("source") or row.get("provider") or "fonte compartilhada"),
+        f"{row['rate']:.3f}",
     ] for row in rows]
     figure.add_trace(go.Scatter3d(
-        x=rates,
+        x=radii,
         y=[0.0] * len(rows),
-        z=[tenors[index] + line_lift[index] * 1.8 for index in range(len(rows))],
+        z=[row["rate"] + curve_lifts[index] for index, row in enumerate(rows)],
         mode="markers+text",
         text=labels,
         textposition="top center",
@@ -216,7 +181,7 @@ def build_di_stacked_disc_figure(contracts: list[dict[str, Any]], *, as_of: date
         customdata=custom,
         hovertemplate=(
             "<b>%{customdata[0]}</b><br>Vencimento: %{customdata[1]}<br>"
-            "Taxa DI: %{x:.3f}% a.a.<br>Prazo: %{customdata[2]} anos<br>"
+            "Taxa DI: %{customdata[6]}% a.a.<br>Prazo: %{customdata[2]} anos<br>"
             "Estado: %{customdata[3]}<br>Idade do dado: %{customdata[4]}<br>Fonte: %{customdata[5]}<extra></extra>"
         ),
         showlegend=False,
@@ -231,7 +196,10 @@ def build_di_stacked_disc_figure(contracts: list[dict[str, Any]], *, as_of: date
                 hoverinfo="skip",
             ))
 
-    max_radius = max(radii)
+    max_radius = max(radii) + max(tube_radii)
+    min_rate = min(row["rate"] for row in rows)
+    max_rate = max(row["rate"] for row in rows)
+    rate_span = max(max_rate - min_rate, 0.3)
     figure.update_layout(
         template="plotly_dark",
         paper_bgcolor="rgba(0,0,0,0)",
@@ -241,14 +209,14 @@ def build_di_stacked_disc_figure(contracts: list[dict[str, Any]], *, as_of: date
         margin={"l": 0, "r": 0, "t": 18, "b": 0},
         legend={"orientation": "h", "y": 1.02, "x": 0.01},
         hoverlabel={"bgcolor": "#111a22", "font": {"color": "#edf3f8"}},
-        uirevision="summary-di-stacked-discs-v1",
+        uirevision="summary-di-hollow-rings-v2",
         scene={
-            "xaxis": {"title": "Taxa DI (% a.a.) · posição do centro", "showbackground": False, "gridcolor": "#27323d", "zeroline": False},
-            "yaxis": {"title": "", "showticklabels": False, "showgrid": False, "zeroline": False, "showbackground": False, "range": [-max_radius * 1.2, max_radius * 1.2]},
-            "zaxis": {"title": "Prazo até vencimento · anos", "showbackground": False, "gridcolor": "#27323d", "zeroline": False},
+            "xaxis": {"title": "Prazo · raio normalizado", "range": [0, max_radius * 1.18], "showbackground": False, "gridcolor": "#27323d", "zeroline": False},
+            "yaxis": {"title": "", "showticklabels": False, "showgrid": False, "zeroline": False, "showbackground": False, "range": [-max_radius * 1.12, max_radius * 1.12]},
+            "zaxis": {"title": "Taxa DI (% a.a.) · altura do anel", "range": [min_rate - rate_span * 0.18, max_rate + rate_span * 0.18], "showbackground": False, "gridcolor": "#27323d", "zeroline": False},
             "aspectmode": "manual",
-            "aspectratio": {"x": 1.6, "y": 0.85, "z": 1.25},
-            "camera": {"eye": {"x": 1.65, "y": 2.1, "z": 1.2}},
+            "aspectratio": {"x": 1.35, "y": 1.35, "z": 0.85},
+            "camera": {"eye": {"x": 1.55, "y": 1.85, "z": 1.15}},
         },
     )
     return figure

@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from execution.di_curve_visualization import build_di_stacked_disc_figure, summarize_di_curve
+from execution.di_curve_visualization import build_di_stacked_ring_figure, summarize_di_curve
 
 
 AS_OF = date(2026, 12, 27)
@@ -49,31 +49,38 @@ def test_di_curve_summary_does_not_classify_from_stale_or_unknown_quotes():
 
 
 def test_di_curve_summary_flags_inversion_from_fresh_long_end_below_short_end():
-    result = summarize_di_curve([
+    contracts = [
         _contract("DI1F27", "2027-01-01", 14.4),
         _contract("DI1F28", "2028-01-01", 13.8),
-    ], as_of=AS_OF)
+    ]
+    result = summarize_di_curve(contracts, as_of=AS_OF)
+    figure = build_di_stacked_ring_figure(contracts, as_of=AS_OF)
+    meshes = [trace for trace in figure.data if trace.type == "mesh3d"]
 
     assert result["shape"] == "Curva invertida"
     assert result["spread_pp"] == pytest.approx(-0.6)
+    assert [sum(mesh.z) / len(mesh.z) for mesh in meshes] == pytest.approx([14.4, 13.8])
 
 
-def test_di_stacked_disc_figure_has_actual_centers_and_a_3d_curve():
+def test_di_stacked_ring_figure_is_hollow_and_curve_height_tracks_rate():
     contracts = [
         _contract("DI1F27", "2027-01-01", 13.5),
         _contract("DI1F28", "2028-01-01", 14.1),
         _contract("DI1F29", "2029-01-01", 14.5),
     ]
 
-    figure = build_di_stacked_disc_figure(contracts, as_of=AS_OF)
+    figure = build_di_stacked_ring_figure(contracts, as_of=AS_OF)
 
     meshes = [trace for trace in figure.data if trace.type == "mesh3d"]
-    curve = next(trace for trace in figure.data if trace.name == "Curva DI · centros observados")
+    curve = next(trace for trace in figure.data if trace.name == "Curva DI · vencimentos observados")
     centers = next(trace for trace in figure.data if trace.type == "scatter3d" and trace.mode == "markers+text")
     assert len(meshes) == 3
-    assert list(curve.x) == [13.5, 14.1, 14.5]
-    assert len(curve.z) == 3
+    assert [sum(mesh.z) / len(mesh.z) for mesh in meshes] == pytest.approx([13.5, 14.1, 14.5])
+    assert list(curve.x) == sorted(curve.x)
+    assert curve.z[0] < curve.z[1] < curve.z[2]
     assert list(centers.customdata[0][:2]) == ["DI1F27", "2027-01-01"]
-    assert figure.layout.scene.xaxis.title.text.startswith("Taxa DI")
-    assert figure.layout.scene.zaxis.title.text.startswith("Prazo")
+    assert centers.customdata[0][6] == "13.500"
+    assert figure.layout.scene.xaxis.title.text.startswith("Prazo")
+    assert figure.layout.scene.zaxis.title.text.startswith("Taxa DI")
+    assert all((x * x + y * y) > 0.0001 for x, y in zip(meshes[0].x, meshes[0].y))
 

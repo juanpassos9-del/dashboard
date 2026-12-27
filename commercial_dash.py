@@ -13631,7 +13631,7 @@ def render_resumo_market_rotation_radar():
 def pagina_resumo():
     """Fast market-entry page assembled from existing dashboard data engines."""
     from execution.summary_calendar import split_summary_calendar_events
-    from execution.di_curve_visualization import build_di_stacked_disc_figure, summarize_di_curve
+    from execution.di_curve_visualization import build_di_stacked_ring_figure, summarize_di_curve
 
     st.title("Resumo")
     st.caption("Visão consolidada do mercado · fontes, horário e natureza dos dados identificados")
@@ -13703,7 +13703,7 @@ def pagina_resumo():
             f"{di_summary['spread_pp']:+.3f} p.p." if di_summary["spread_pp"] is not None else "—",
             di_summary["shape"],
         )
-        di_figure = build_di_stacked_disc_figure(di_summary["contracts"])
+        di_figure = build_di_stacked_ring_figure(di_summary["contracts"])
         st.plotly_chart(
             di_figure,
             use_container_width=True,
@@ -13723,8 +13723,8 @@ def pagina_resumo():
                 "do DI curto na amostra fresca."
             )
         st.caption(
-            f"Discos encaixados por vencimento: curtos embaixo e longos em cima; o diâmetro aumenta com o prazo. "
-            f"A linha e a posição do centro mostram a taxa observada. Frescos: {di_summary['fresh_count']} · "
+            f"Anéis ocos concêntricos: o raio aumenta com o prazo e a altura de cada anel corresponde à taxa DI; "
+            f"o centro vazado deixa os anéis abaixo visíveis. A linha liga os vencimentos do curto ao longo. Frescos: {di_summary['fresh_count']} · "
             f"atrasados: {di_summary['stale_count']} · idade desconhecida: {di_summary['unknown_count']}. "
             "A forma ascendente/plana/invertida usa a diferença entre os extremos frescos, com faixa neutra de ±0,15 p.p. "
             "São contratos futuros DI, não uma previsão nem uma recomendação; o gráfico usa observações disponíveis, sem preencher vencimentos ausentes."
