@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
+import json
 
-from execution.market_report_context import build_operational_context, render_local_report
+from execution.market_report_context import build_operational_context, build_visual_snapshot, render_local_report
 from execution.market_report_context import format_context
 from execution.market_report_sources import (
     assess_page_snapshots,
@@ -126,6 +127,23 @@ def test_page_intelligence_is_attached_to_matching_asset_class():
     assert crypto_source["signals_usable"] is True
     assert crypto_source["signals"] == ["BTC acima do Realized Price."]
     assert any(item["status"] == "not_captured" for item in sections["crypto"]["page_intelligence"])
+
+
+def test_visual_snapshot_keeps_only_the_report_quote_and_calendar_fields():
+    context = build_operational_context({}, _snapshot(), [], now=NOW)
+    context["sections"][0]["selected"][0]["source_timestamp"] = datetime(2026, 12, 27, 16, 59, tzinfo=timezone.utc)
+    snapshot = build_visual_snapshot(context, [{
+        "date": "2026-12-27", "time": "15:00", "currency": "USD", "event": "Inventories",
+        "impact": "HIGH", "actual": "+1.2", "forecast": "-0.9", "previous": "-3.0",
+        "unexpected_provider_payload": "must not be copied",
+    }])
+    indices = next(section for section in snapshot["sections"] if section["key"] == "world_indices")
+
+    assert snapshot["version"] == 1
+    assert indices["selected"][0]["symbol"] == "^GSPC"
+    assert "unexpected_provider_payload" not in snapshot["calendar_events"][0]
+    assert snapshot["calendar_events"][0]["actual"] == "+1.2"
+    assert '"source_timestamp": "2026-12-27T16:59:00+00:00"' in json.dumps(snapshot)
 
 
 def test_stale_and_unknown_page_signals_are_suppressed():

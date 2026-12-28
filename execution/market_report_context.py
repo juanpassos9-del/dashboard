@@ -363,6 +363,52 @@ def build_operational_context(
     }
 
 
+def build_visual_snapshot(context: dict[str, Any], calendar_events: Any) -> dict[str, Any]:
+    """Persist the exact market and calendar observations used by one report."""
+    def json_value(value: Any) -> Any:
+        if isinstance(value, float) and not math.isfinite(value):
+            return None
+        if value is None or isinstance(value, (str, int, float, bool)):
+            return value
+        if hasattr(value, "item"):
+            try:
+                return json_value(value.item())
+            except (TypeError, ValueError):
+                pass
+        if hasattr(value, "isoformat"):
+            try:
+                return value.isoformat()
+            except (TypeError, ValueError):
+                pass
+        return str(value)
+
+    fields = ("symbol", "name", "price", "change", "change_bps", "quote_class", "state", "age_seconds", "source", "source_timestamp")
+    sections = []
+    for section in context.get("sections", []):
+        if not isinstance(section, dict):
+            continue
+        selected = []
+        for quote in section.get("selected", []):
+            if not isinstance(quote, dict):
+                continue
+            selected.append({key: json_value(quote.get(key)) for key in fields})
+        sections.append({
+            "key": section.get("key"),
+            "label": section.get("label"),
+            "kind": section.get("kind"),
+            "total": section.get("total", 0),
+            "fresh_count": section.get("fresh_count", 0),
+            "reading": section.get("reading", ""),
+            "selected": selected,
+        })
+    event_fields = ("date", "time", "currency", "event", "impact", "actual", "forecast", "previous")
+    events = []
+    for event in calendar_events if isinstance(calendar_events, list) else []:
+        if isinstance(event, dict):
+            events.append({key: json_value(event.get(key)) for key in event_fields})
+    return {"version": 1, "sections": sections, "calendar_events": events}
+
+
 def format_context(context: dict[str, Any]) -> str:
     lines = [
         f"REGIME GLOBAL: {context.get('regime')} | base: {context.get('regime_basis')} | score {context.get('score')} | confiança {context.get('confidence')}.",

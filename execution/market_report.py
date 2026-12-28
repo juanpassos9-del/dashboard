@@ -1005,7 +1005,7 @@ FORMATO OBRIGATORIO:
 - Diga o que confirmaria ou invalidaria esse vies.
 """
 
-        from execution.market_report_context import build_operational_context, build_prompt, render_local_report
+        from execution.market_report_context import build_operational_context, build_prompt, build_visual_snapshot, render_local_report
 
         report_context = build_operational_context(
             local_data,
@@ -1102,6 +1102,7 @@ FORMATO OBRIGATORIO:
                 }
                 for section in report_context.get("sections", [])
             ],
+            "visual_snapshot": build_visual_snapshot(report_context, calendar_events),
         }
 
         daily_data = _upsert_slot_report(daily_data, report)

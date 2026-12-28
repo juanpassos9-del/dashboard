@@ -5,15 +5,16 @@ from __future__ import annotations
 from datetime import datetime
 from html import escape
 from io import BytesIO
+import math
 import re
 from typing import Any
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_LEFT
-from reportlab.lib.pagesizes import A4
+from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
-from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import HRFlowable, Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 
 NAVY = colors.HexColor("#111923")
@@ -59,6 +60,49 @@ def market_report_filename(report: dict[str, Any], extension: str) -> str:
     date = re.sub(r"[^0-9-]", "", str(report.get("date") or "relatorio")) or "relatorio"
     slot = re.sub(r"[^a-zA-Z0-9_-]", "-", str(report.get("slot") or "leitura")).strip("-") or "leitura"
     return f"market-report-{date}-{slot}.{extension.lstrip('.')}"
+
+
+def market_report_visual_snapshot(report: dict[str, Any]) -> dict[str, Any] | None:
+    snapshot = report.get("visual_snapshot") if isinstance(report, dict) else None
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("sections"), list):
+        return None
+    return snapshot
+
+
+def market_report_visual_quotes(report: dict[str, Any], section_keys: set[str] | None = None) -> list[dict[str, Any]]:
+    """Return fresh quote observations only; stale values never enter live-style charts."""
+    snapshot = market_report_visual_snapshot(report) or {}
+    rows = []
+    for section in snapshot.get("sections", []):
+        if not isinstance(section, dict) or (section_keys and section.get("key") not in section_keys):
+            continue
+        for quote in section.get("selected", []):
+            if not isinstance(quote, dict) or quote.get("state") != "fresh":
+                continue
+            try:
+                change = float(quote.get("change"))
+            except (TypeError, ValueError, OverflowError):
+                change = None
+            try:
+                change_bps = float(quote.get("change_bps"))
+            except (TypeError, ValueError, OverflowError):
+                change_bps = None
+            if change is not None and math.isfinite(change):
+                rows.append({**quote, "change": change})
+            elif change_bps is not None and math.isfinite(change_bps):
+                rows.append({**quote, "change_bps": change_bps})
+    return rows
+
+
+def market_report_visual_thesis(report: dict[str, Any]) -> str:
+    text = str(report.get("report") or "")
+    match = re.search(r"^###\s+Panorama operacional\s*\n(.*?)(?=\n###\s|\Z)", text, flags=re.M | re.S | re.I)
+    candidate = match.group(1) if match else ""
+    if not candidate:
+        candidate = next((line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")), "")
+    candidate = re.sub(r"[*_`#>-]", "", candidate)
+    candidate = re.sub(r"\s+", " ", candidate).strip()
+    return candidate[:560] + ("…" if len(candidate) > 560 else "")
 
 
 def _inline_markup(text: str) -> str:
@@ -202,5 +246,158 @@ def build_market_report_pdf(report: dict[str, Any]) -> bytes:
     story.append(Paragraph(escape("  ·  ".join(details)), ParagraphStyle("ReportDetails", parent=styles["body"], fontSize=7.5, textColor=MUTED, spaceAfter=7)))
     story.append(HRFlowable(width="100%", thickness=1, color=GOLD, spaceBefore=2, spaceAfter=7))
     story.extend(_markdown_blocks(str(report.get("report") or "Relatório sem conteúdo."), styles))
+    doc.build(story, onFirstPage=draw_chrome, onLaterPages=draw_chrome)
+    return output.getvalue()
+
+
+def _chart_png(rows: list[dict[str, Any]], title: str, key: str, suffix: str) -> BytesIO | None:
+    values = []
+    for row in rows:
+        value = row.get(key)
+        if isinstance(value, (int, float)) and math.isfinite(value):
+            values.append((str(row.get("name") or row.get("symbol") or "Ativo"), float(value)))
+    if not values:
+        return None
+    values = sorted(values, key=lambda item: abs(item[1]), reverse=True)[:9]
+    values.reverse()
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+
+    figure = Figure(figsize=(7.2, max(1.7, 0.35 * len(values) + 0.6)), dpi=140, facecolor="#FFFFFF")
+    axis = figure.add_subplot(111)
+    axis.set_facecolor("#FFFFFF")
+    labels = [name for name, _ in values]
+    numbers = [value for _, value in values]
+    axis.barh(labels, numbers, color=["#D9485F" if value > 0 and suffix == " bps" else "#1E9E73" if value > 0 else "#1E9E73" if value < 0 and suffix == " bps" else "#D9485F" for value in numbers], height=0.62)
+    axis.axvline(0, color="#526170", linewidth=0.8)
+    axis.set_title(title, loc="left", fontsize=10, fontweight="bold", color="#19232D", pad=8)
+    axis.tick_params(axis="both", labelsize=7, colors="#344150", length=0)
+    axis.grid(axis="x", color="#E1E7EB", linewidth=0.55)
+    axis.set_axisbelow(True)
+    for spine in axis.spines.values():
+        spine.set_visible(False)
+    span = max(max(abs(value) for value in numbers), 0.1)
+    axis.set_xlim(-span * 1.3, span * 1.3)
+    for index, value in enumerate(numbers):
+        axis.text(value + (span * 0.035 if value >= 0 else -span * 0.035), index, f"{value:+.2f}{suffix}", va="center", ha="left" if value >= 0 else "right", fontsize=7, color="#19232D")
+    figure.tight_layout(pad=0.7)
+    image = BytesIO()
+    FigureCanvasAgg(figure).print_png(image)
+    image.seek(0)
+    return image
+
+
+def build_market_report_visual_pdf(report: dict[str, Any]) -> bytes:
+    """Create a landscape visual report from the selected persisted snapshot."""
+    snapshot = market_report_visual_snapshot(report)
+    if snapshot is None:
+        return build_market_report_pdf(report)
+
+    output = BytesIO()
+    page_size = landscape(A4)
+    doc = SimpleDocTemplate(output, pagesize=page_size, rightMargin=12 * mm, leftMargin=12 * mm, topMargin=25 * mm, bottomMargin=15 * mm, title="TTS Market Report Visual", author="TTS Dashboard")
+    base = getSampleStyleSheet()
+    body = ParagraphStyle("VisualBody", parent=base["BodyText"], fontName="Helvetica", fontSize=7.4, leading=9.5, textColor=INK, spaceAfter=3)
+    heading = ParagraphStyle("VisualHeading", parent=base["Heading2"], fontName="Helvetica-Bold", fontSize=10, leading=12, textColor=NAVY, spaceBefore=5, spaceAfter=4)
+    small = ParagraphStyle("VisualSmall", parent=body, fontSize=6.5, leading=8)
+
+    def draw_chrome(canvas, document):
+        canvas.saveState()
+        width, height = page_size
+        canvas.setFillColor(NAVY)
+        canvas.rect(0, height - 19 * mm, width, 19 * mm, fill=1, stroke=0)
+        canvas.setFillColor(GOLD)
+        canvas.rect(0, height - 20 * mm, width, 1 * mm, fill=1, stroke=0)
+        canvas.setFillColor(colors.white)
+        canvas.setFont("Helvetica-Bold", 13)
+        canvas.drawString(12 * mm, height - 10 * mm, "TTS  |  MARKET REPORT · PAINEL VISUAL")
+        canvas.setFont("Helvetica", 7)
+        canvas.setFillColor(colors.HexColor("#D5DDE5"))
+        canvas.drawRightString(width - 12 * mm, height - 10 * mm, f"{_display(report.get('date'))} · {_display(report.get('slot_label', report.get('slot')))} · {_display(report.get('updated_at'))}")
+        canvas.setStrokeColor(colors.HexColor("#D7DEE4"))
+        canvas.line(12 * mm, 10 * mm, width - 12 * mm, 10 * mm)
+        canvas.setFont("Helvetica", 6.5)
+        canvas.setFillColor(MUTED)
+        canvas.drawString(12 * mm, 6 * mm, "TTS Dashboard · Snapshot da leitura selecionada; observações atrasadas não entram nos gráficos de variação.")
+        canvas.drawRightString(width - 12 * mm, 6 * mm, f"Página {document.page}")
+        canvas.restoreState()
+
+    story: list[Any] = []
+    thesis = market_report_visual_thesis(report) or "A leitura não contém uma tese textual disponível."
+    story.append(Paragraph(f"<b>Tese da leitura:</b> {escape(thesis)}", ParagraphStyle("VisualThesis", parent=body, fontSize=9, leading=12, textColor=NAVY, backColor=PALE, borderColor=colors.HexColor("#D7DEE4"), borderWidth=0.5, borderPadding=7, spaceAfter=7)))
+    summary_cells = [
+        ("REGIME", _display(report.get("macro_regime"))),
+        ("CONFIANÇA", _display(report.get("confidence"))),
+        ("COBERTURA MACRO", f"{report['coverage_pct']:.0f}%" if isinstance(report.get("coverage_pct"), (int, float)) else "—"),
+        ("COTAÇÕES FRESCAS", f"{report.get('quote_fresh_count', '—')}/{report.get('quote_total_count', '—')}"),
+        ("MOTORES", f"{report.get('page_usable_count', '—')}/{report.get('page_total_count', '—')}"),
+    ]
+    cards = [[Paragraph(f"<font color='#637180'><b>{escape(label)}</b></font><br/><font size='9'><b>{escape(value)}</b></font>", body) for label, value in summary_cells]]
+    summary_table = Table(cards, colWidths=[(page_size[0] - 24 * mm) / len(summary_cells)] * len(summary_cells))
+    summary_table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), PALE), ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#D7DEE4")), ("INNERGRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#D7DEE4")), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 7), ("RIGHTPADDING", (0, 0), (-1, -1), 7), ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]))
+    story.extend([summary_table, Spacer(1, 5)])
+
+    sections = [item for item in snapshot.get("sections", []) if isinstance(item, dict)]
+    section_rows = []
+    for section in sections:
+        quotes = [item for item in section.get("selected", []) if isinstance(item, dict)][:3]
+        quote_lines = []
+        for quote in quotes:
+            name = escape(str(quote.get("name") or quote.get("symbol") or "Ativo"))
+            symbol = escape(str(quote.get("symbol") or ""))
+            price = quote.get("price")
+            price_text = f"{price:,.4f}" if isinstance(price, (int, float)) and abs(price) < 10 else f"{price:,.2f}" if isinstance(price, (int, float)) else "—"
+            move = quote.get("change_bps") if quote.get("quote_class") in {"di", "treasury"} else quote.get("change")
+            suffix = " bps" if quote.get("quote_class") in {"di", "treasury"} else "%"
+            move_text = f" · {move:+.2f}{suffix}" if isinstance(move, (int, float)) else ""
+            state = str(quote.get("state") or "unknown").upper().replace("_", " ")
+            quote_lines.append(f"<b>{name}</b> <font color='#637180'>({symbol})</font>: {price_text}{move_text} <font color='#637180'>[{escape(state)}]</font>")
+        reading_text = escape(str(section.get("reading") or "Sem leitura registrada."))
+        coverage = f"{section.get('fresh_count', 0)}/{section.get('total', 0)} frescas"
+        content = f"<b>{escape(str(section.get('label') or 'Mercado'))}</b> <font color='#637180'>· {coverage}</font><br/>{reading_text}"
+        if quote_lines:
+            content += "<br/>" + "<br/>".join(quote_lines)
+        section_rows.append(Paragraph(content, small))
+    section_grid_rows = []
+    for index in range(0, len(section_rows), 2):
+        section_grid_rows.append([section_rows[index], section_rows[index + 1] if index + 1 < len(section_rows) else ""])
+    section_table = Table(section_grid_rows, colWidths=[(page_size[0] - 24 * mm) / 2] * 2) if section_grid_rows else None
+    if section_table:
+        section_table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.white), ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#D7DEE4")), ("INNERGRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#D7DEE4")), ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5), ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+
+    quote_rows = market_report_visual_quotes(report)
+    performance_rows = [row for row in quote_rows if row.get("change") is not None and row.get("quote_class") not in {"di", "treasury"} and any(section.get("key") in {"world_indices", "us_equities", "brazil_em", "crypto", "commodities"} and row in section.get("selected", []) for section in sections)]
+    rate_rows = [row for row in quote_rows if row.get("change_bps") is not None and row.get("quote_class") in {"di", "treasury"}]
+    performance_chart = _chart_png(performance_rows, "Variação das cotações frescas (%)", "change", "%")
+    rates_chart = _chart_png(rate_rows, "Movimento de juros (bps)", "change_bps", " bps")
+    if section_table:
+        story.extend([section_table, Spacer(1, 5)])
+    chart_cells = []
+    if performance_chart:
+        chart_cells.append(Image(performance_chart, width=125 * mm, height=min(64 * mm, max(24 * mm, len(performance_rows) * 5.2 * mm * 125 / 95))))
+    else:
+        chart_cells.append(Paragraph("Variação: sem observações frescas com percentual no snapshot.", small))
+    if rates_chart:
+        chart_cells.append(Image(rates_chart, width=125 * mm, height=min(58 * mm, max(22 * mm, len(rate_rows) * 5.2 * mm * 125 / 95))))
+    else:
+        chart_cells.append(Paragraph("Juros: sem movimentos frescos em pontos-base no snapshot.", small))
+    charts_table = Table([chart_cells], colWidths=[(page_size[0] - 24 * mm) / 2] * 2)
+    charts_table.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3), ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2)]))
+    story.extend([charts_table, Spacer(1, 5)])
+
+    agenda = [item for item in snapshot.get("calendar_events", []) if isinstance(item, dict)]
+    story.append(Paragraph("Catalisadores e agenda", heading))
+    if agenda:
+        agenda_data = [["Horário (BRT)", "Evento", "Região", "Atual", "Consenso", "Anterior", "Impacto"]]
+        for event in agenda[:8]:
+            agenda_data.append([str(event.get("time") or "—"), str(event.get("event") or "—"), str(event.get("currency") or "—"), str(event.get("actual") or "—"), str(event.get("forecast") or "—"), str(event.get("previous") or "—"), str(event.get("impact") or "—")])
+        agenda_table = Table([[Paragraph(escape(cell), small) for cell in row] for row in agenda_data], colWidths=[18 * mm, 83 * mm, 18 * mm, 25 * mm, 25 * mm, 25 * mm, 20 * mm], repeatRows=1)
+        agenda_table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), NAVY_LIGHT), ("TEXTCOLOR", (0, 0), (-1, 0), colors.white), ("BACKGROUND", (0, 1), (-1, -1), PALE), ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#D7DEE4")), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4), ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]))
+        story.append(agenda_table)
+    else:
+        story.append(Paragraph("Nenhum evento do calendário foi persistido nesta leitura.", body))
+
+    story.extend([Spacer(1, 5), Paragraph("Narrativa operacional", heading)])
+    story.extend(_markdown_blocks(str(report.get("report") or "Relatório sem conteúdo."), {"body": body, "bullet": body, "h1": heading, "h2": heading, "h3": heading, "table_cell": small}))
     doc.build(story, onFirstPage=draw_chrome, onLaterPages=draw_chrome)
     return output.getvalue()

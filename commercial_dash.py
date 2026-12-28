@@ -11464,6 +11464,184 @@ def pagina_terminal():
 
     secao_ia_fragment()
 
+def _render_market_report_visual(report):
+    from execution.market_report_export import (
+        market_report_visual_snapshot,
+        market_report_visual_thesis,
+    )
+
+    snapshot = market_report_visual_snapshot(report)
+    thesis = market_report_visual_thesis(report)
+    with st.container(border=True):
+        st.markdown("#### Tese da leitura")
+        st.write(thesis or "A leitura não contém uma tese textual disponível.")
+        metric_cols = st.columns(5)
+        metric_cols[0].metric("Regime", report.get("macro_regime") or "—")
+        metric_cols[1].metric("Confiança", report.get("confidence") or "—")
+        metric_cols[2].metric("Cobertura macro", f"{report['coverage_pct']:.0f}%" if isinstance(report.get("coverage_pct"), (int, float)) else "—")
+        metric_cols[3].metric("Cotações frescas", f"{report.get('quote_fresh_count', '—')}/{report.get('quote_total_count', '—')}")
+        metric_cols[4].metric("Motores", f"{report.get('page_usable_count', '—')}/{report.get('page_total_count', '—')}")
+
+    if snapshot is None:
+        st.warning("Esta leitura histórica não guardou o snapshot estruturado de cotações e calendário. Não vou preencher o passado com preços atuais. Use ‘Atualizar relatório operacional’ para gerar uma nova leitura com os dados visuais; o registro histórico selecionado permanecerá preservado.")
+        old_sections = report.get("market_sections") or []
+        if old_sections:
+            cols = st.columns(2)
+            for index, section in enumerate(old_sections):
+                if not isinstance(section, dict):
+                    continue
+                with cols[index % 2].container(border=True):
+                    st.markdown(f"**{section.get('label') or 'Mercado'}**")
+                    st.caption(f"{section.get('fresh_count', 0)}/{section.get('total', 0)} cotações frescas nesta classe")
+                    st.write(section.get("reading") or "Sem leitura de classe registrada.")
+        with st.expander("Narrativa operacional completa"):
+            st.markdown(report.get("report", "Relatório sem conteúdo."))
+        return
+
+    sections = [section for section in snapshot.get("sections", []) if isinstance(section, dict)]
+    by_key = {section.get("key"): section for section in sections}
+    source_names = sorted({
+        str(item.get("source"))
+        for section in sections
+        for item in section.get("selected", [])
+        if isinstance(item, dict) and item.get("source")
+    })
+    if report.get("calendar_source"):
+        source_names.append(str(report.get("calendar_source")))
+    source_caption = "Fontes do snapshot: " + (" · ".join(dict.fromkeys(source_names)) if source_names else "não registradas")
+    if snapshot.get("captured_at") or report.get("market_snapshot_timestamp"):
+        source_caption += f" · Dados de mercado: {snapshot.get('captured_at') or report.get('market_snapshot_timestamp')}"
+    st.caption(source_caption)
+    section_order = ["us_rates", "fx", "world_indices", "us_equities", "commodities", "brazil_em", "crypto", "volatility", "br_di"]
+    section_labels = {
+        "us_rates": "Juros dos EUA", "fx": "Dólar & FX", "world_indices": "Índices globais",
+        "us_equities": "Ações EUA", "commodities": "Commodities", "brazil_em": "Brasil",
+        "crypto": "Cripto", "volatility": "Volatilidade", "br_di": "Curva DI Brasil",
+    }
+
+    left_col, right_col = st.columns([1.45, 1], gap="medium")
+    with left_col:
+        st.markdown("#### Mercados por classe")
+        for key in section_order:
+            section = by_key.get(key)
+            if not section:
+                continue
+            with st.container(border=True):
+                title_col, status_col = st.columns([3, 1])
+                title_col.markdown(f"**{section_labels.get(key, section.get('label', 'Mercado'))}**")
+                status_col.caption(f"{section.get('fresh_count', 0)}/{section.get('total', 0)} frescas")
+                quote_items = [item for item in section.get("selected", []) if isinstance(item, dict)][:4]
+                if quote_items:
+                    quote_cols = st.columns(2)
+                    for quote_index, item in enumerate(quote_items):
+                        state = item.get("state") or "unknown"
+                        quote_class = item.get("quote_class")
+                        price = item.get("price")
+                        if isinstance(price, (int, float)):
+                            price_text = f"{price:.3f}%" if quote_class in {"di", "treasury"} else f"{price:,.4f}" if abs(price) < 10 else f"{price:,.2f}"
+                        else:
+                            price_text = "—"
+                        move = item.get("change_bps") if quote_class in {"di", "treasury"} else item.get("change")
+                        delta = f"{move:+.1f} bps" if quote_class in {"di", "treasury"} and isinstance(move, (int, float)) else f"{move:+.2f}%" if isinstance(move, (int, float)) else None
+                        label = f"{item.get('name') or item.get('symbol') or 'Ativo'} · {item.get('symbol') or ''}"
+                        if state != "fresh":
+                            label += " · " + {"last_close": "último fechamento", "stale": "atrasada", "unknown": "hora desconhecida"}.get(state, state)
+                            delta = None
+                        quote_cols[quote_index % 2].metric(label, price_text, delta=delta)
+                else:
+                    st.caption("Sem instrumentos disponíveis nesta classe no snapshot.")
+                st.caption(section.get("reading") or "Sem leitura de classe.")
+
+    with right_col:
+        st.markdown("#### Sequência de leitura")
+        st.caption("Organização das evidências por classe; proximidade visual não implica causalidade.")
+        chain_keys = [key for key in ("us_rates", "fx", "world_indices", "commodities", "brazil_em") if key in by_key]
+        for start in range(0, len(chain_keys), 3):
+            chain_cols = st.columns(min(3, len(chain_keys) - start))
+            for column, key in zip(chain_cols, chain_keys[start:start + 3]):
+                section = by_key[key]
+                with column.container(border=True):
+                    st.markdown(f"**{section_labels.get(key, section.get('label', key))}**")
+                    first = next((item for item in section.get("selected", []) if isinstance(item, dict) and item.get("state") == "fresh"), None)
+                    if first:
+                        move = first.get("change_bps") if first.get("quote_class") in {"di", "treasury"} else first.get("change")
+                        suffix = " bps" if first.get("quote_class") in {"di", "treasury"} else "%"
+                        st.caption(f"{first.get('symbol', '—')} · {move:+.2f}{suffix}" if isinstance(move, (int, float)) else str(first.get("symbol") or "Cotação fresca"))
+                    else:
+                        st.caption("Sem cotação fresca")
+                    st.caption(f"Cobertura {section.get('fresh_count', 0)}/{section.get('total', 0)}")
+
+        import plotly.graph_objects as go
+
+        performance_keys = {"world_indices", "us_equities", "brazil_em", "crypto"}
+        performance = []
+        rates = []
+        for section in sections:
+            for item in section.get("selected", []):
+                if not isinstance(item, dict) or item.get("state") != "fresh":
+                    continue
+                if section.get("key") in performance_keys and isinstance(item.get("change"), (int, float)):
+                    performance.append(item)
+                if section.get("key") == "us_rates" and isinstance(item.get("change_bps"), (int, float)):
+                    rates.append(item)
+
+        st.markdown("#### Retorno · índices, ações e cripto")
+        if performance:
+            performance = sorted(performance, key=lambda item: abs(item.get("change") or 0), reverse=True)[:10]
+            performance.reverse()
+            fig = go.Figure(go.Bar(
+                x=[item["change"] for item in performance],
+                y=[item.get("name") or item.get("symbol") for item in performance],
+                orientation="h",
+                marker_color=["#20C985" if item["change"] >= 0 else "#F04E5E" for item in performance],
+                text=[f"{item['change']:+.2f}%" for item in performance],
+                textposition="outside",
+                cliponaxis=False,
+                hovertemplate="%{y}<br>Variação: %{x:+.2f}%<extra></extra>",
+            ))
+            fig.update_layout(height=max(250, 35 * len(performance) + 70), margin=dict(l=6, r=45, t=8, b=30), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", font=dict(color="#DCE5EC", size=11), xaxis=dict(title="Variação (%)", zeroline=True, zerolinecolor="#718090", gridcolor="rgba(130,150,170,.16)"), yaxis=dict(autorange="reversed"), showlegend=False)
+            st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False}, key=f"market_report_perf_{report.get('date')}_{report.get('slot')}")
+        else:
+            st.info("Sem variações frescas suficientes para o gráfico de retorno.")
+
+        st.markdown("#### Treasuries · movimento em bps")
+        if rates:
+            rates = sorted(rates, key=lambda item: abs(item.get("change_bps") or 0), reverse=True)[:8]
+            rates.reverse()
+            fig = go.Figure(go.Bar(
+                x=[item["change_bps"] for item in rates],
+                y=[item.get("name") or item.get("symbol") for item in rates],
+                orientation="h",
+                marker_color=["#F04E5E" if item["change_bps"] >= 0 else "#20C985" for item in rates],
+                text=[f"{item['change_bps']:+.1f} bps" for item in rates],
+                textposition="outside",
+                cliponaxis=False,
+                hovertemplate="%{y}<br>Variação: %{x:+.1f} bps<extra></extra>",
+            ))
+            fig.update_layout(height=max(180, 30 * len(rates) + 60), margin=dict(l=6, r=50, t=6, b=30), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", font=dict(color="#DCE5EC", size=11), xaxis=dict(title="Variação (bps)", zeroline=True, zerolinecolor="#718090", gridcolor="rgba(130,150,170,.16)"), yaxis=dict(autorange="reversed"), showlegend=False)
+            st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False}, key=f"market_report_rates_{report.get('date')}_{report.get('slot')}")
+        else:
+            st.info("Sem movimentos frescos de Treasury em pontos-base no snapshot.")
+
+    st.markdown("#### Catalisadores e agenda")
+    agenda = [item for item in snapshot.get("calendar_events", []) if isinstance(item, dict)]
+    if agenda:
+        agenda_rows = [{
+            "Horário (BRT)": item.get("time") or "—",
+            "Evento": item.get("event") or "—",
+            "Região": item.get("currency") or "—",
+            "Atual": item.get("actual") or "—",
+            "Consenso": item.get("forecast") or "—",
+            "Anterior": item.get("previous") or "—",
+            "Impacto": str(item.get("impact") or "—").upper(),
+        } for item in agenda[:8]]
+        st.dataframe(pd.DataFrame(agenda_rows), hide_index=True, use_container_width=True)
+    else:
+        st.info("Nenhum evento do calendário foi persistido nesta leitura.")
+    with st.expander("Narrativa operacional completa"):
+        st.markdown(report.get("report", "Relatório sem conteúdo."))
+
+
 @st.fragment(run_every=300)
 def render_operational_market_report():
     """Render the single, class-segmented Market Report and its daily history."""
@@ -11564,30 +11742,40 @@ def render_operational_market_report():
     else:
         report = reports[-1]
 
-    title_col, pdf_col, markdown_col = st.columns([3, 1, 1], vertical_alignment="center")
-    title_col.markdown("### Relatório operacional por mercado")
     from execution.market_report_export import (
-        build_market_report_markdown,
         build_market_report_pdf,
+        build_market_report_visual_pdf,
         market_report_filename,
+        market_report_visual_snapshot,
     )
-    pdf_bytes = build_market_report_pdf(report)
-    markdown_bytes = build_market_report_markdown(report).encode("utf-8")
+    view_mode = st.radio(
+        "Visualização do relatório",
+        ["Painel visual", "Narrativa completa"],
+        horizontal=True,
+        key="market_report_view_mode",
+    )
+    visual_snapshot = market_report_visual_snapshot(report)
+    title_col, original_pdf_col, visual_pdf_col = st.columns([3, 1.5, 1.7], vertical_alignment="center")
+    title_col.markdown("### Relatório operacional por mercado")
+    original_pdf_bytes = build_market_report_pdf(report)
+    visual_pdf_bytes = build_market_report_visual_pdf(report) if visual_snapshot else b""
     report_key = f"{report.get('date', 'report')}_{report.get('slot', 'reading')}_{report.get('updated_at', '')}"
-    pdf_col.download_button(
-        "Baixar PDF",
-        data=pdf_bytes,
-        file_name=market_report_filename(report, "pdf"),
+    original_pdf_col.download_button(
+        "Baixar PDF original",
+        data=original_pdf_bytes,
+        file_name=market_report_filename(report, "original.pdf"),
         mime="application/pdf",
-        key=f"market_report_pdf_{report_key}",
+        key=f"market_report_original_pdf_{report_key}",
         use_container_width=True,
     )
-    markdown_col.download_button(
-        "Baixar Markdown",
-        data=markdown_bytes,
-        file_name=market_report_filename(report, "md"),
-        mime="text/markdown",
-        key=f"market_report_markdown_{report_key}",
+    visual_pdf_col.download_button(
+        "Baixar relatório visual",
+        data=visual_pdf_bytes,
+        file_name=market_report_filename(report, "visual.pdf"),
+        mime="application/pdf",
+        key=f"market_report_visual_pdf_{report_key}",
+        disabled=not bool(visual_snapshot),
+        help=None if visual_snapshot else "Esta leitura histórica não contém o snapshot estruturado necessário para montar o painel visual.",
         use_container_width=True,
     )
     st.caption(
@@ -11596,6 +11784,10 @@ def render_operational_market_report():
     )
     if report.get("schema_version") != "page_intelligence_v2":
         st.info("Este registro foi gerado no formato anterior. Use ‘Atualizar relatório operacional’ para incluir as capturas dos motores das páginas; o histórico antigo foi preservado.")
+
+    if view_mode == "Painel visual":
+        _render_market_report_visual(report)
+        return
 
     summary = st.columns(4)
     summary[0].metric("Regime global", report.get("macro_regime") or "—")
