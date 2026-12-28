@@ -11564,7 +11564,32 @@ def render_operational_market_report():
     else:
         report = reports[-1]
 
-    st.markdown("### Relatório operacional por mercado")
+    title_col, pdf_col, markdown_col = st.columns([3, 1, 1], vertical_alignment="center")
+    title_col.markdown("### Relatório operacional por mercado")
+    from execution.market_report_export import (
+        build_market_report_markdown,
+        build_market_report_pdf,
+        market_report_filename,
+    )
+    pdf_bytes = build_market_report_pdf(report)
+    markdown_bytes = build_market_report_markdown(report).encode("utf-8")
+    report_key = f"{report.get('date', 'report')}_{report.get('slot', 'reading')}_{report.get('updated_at', '')}"
+    pdf_col.download_button(
+        "Baixar PDF",
+        data=pdf_bytes,
+        file_name=market_report_filename(report, "pdf"),
+        mime="application/pdf",
+        key=f"market_report_pdf_{report_key}",
+        use_container_width=True,
+    )
+    markdown_col.download_button(
+        "Baixar Markdown",
+        data=markdown_bytes,
+        file_name=market_report_filename(report, "md"),
+        mime="text/markdown",
+        key=f"market_report_markdown_{report_key}",
+        use_container_width=True,
+    )
     st.caption(
         f"{report.get('slot_label', 'Leitura do dia')} · {report.get('updated_at', 'horário indisponível')} · "
         f"Redação: {report.get('provider', 'indisponível')}"
