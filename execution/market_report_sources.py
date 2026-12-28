@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import json
+import re
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -175,6 +176,96 @@ def terminal_global_snapshot(performance: Any, sources: Any = None, tick_ages: A
         limitations=["Treasuries representam variação percentual relativa do yield, não pontos-base; contratos de índices e commodities podem ser sintéticos."],
         freshness_limit_seconds=180, now=now,
     )
+
+
+def summary_page_snapshot(
+    changes: Any,
+    brief_rows: Any,
+    cross_asset_rows: Any,
+    calendar_scenario_history: Any = None,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Capture the Resumo page's existing interpretation for the Market Report."""
+    changes = changes if isinstance(changes, dict) else {}
+    signals = []
+    summary_parts = []
+
+    def clean_text(value: Any) -> str:
+        text = str(value or "")
+        text = re.sub(r"\s*[·|]\s*cobertura\s+\d+\s*/\s*\d+", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"aguarda(?:ndo)?\s+(?:o\s+)?ticks?\s+fresc[oa]s?(?:\s+da\s+\w+)?", "aguarda atualização da cotação", text, flags=re.IGNORECASE)
+        return re.sub(r"\s+", " ", text).strip(" ·")
+
+    for row in brief_rows if isinstance(brief_rows, list) else []:
+        if not isinstance(row, (tuple, list)) or len(row) < 4:
+            continue
+        title, summary, detail, status = (list(row) + [""] * 4)[:4]
+        title, summary, detail, status = map(clean_text, (title, summary, detail, status))
+        summary_parts.append(f"{title}: {summary}")
+        signals.append(f"{title}: {summary} · {status}" + (f" · {detail}" if detail else ""))
+
+    cross_rows = [row for row in cross_asset_rows if isinstance(row, dict)] if isinstance(cross_asset_rows, list) else []
+    cross_ranked = []
+    for row in cross_rows:
+        score = _number(row.get("score"))
+        movement = _number(row.get("movement"))
+        if score is not None and movement is not None and abs(score) >= 1:
+            cross_ranked.append((score, movement, row))
+    relative_moves = []
+    for score, movement, row in sorted(cross_ranked, key=lambda item: abs(item[0]), reverse=True)[:3]:
+        relative_moves.append(
+            f"{row.get('label') or row.get('key')} ({row.get('class')}): {score:+.1f}x da faixa típica, "
+            f"movimento {movement:+.2f} {row.get('unit') or '%'}"
+        )
+    if relative_moves:
+        signals.append("Mapa cross-asset · maiores movimentos relativos à própria classe: " + "; ".join(relative_moves))
+
+    scenario_rows = [item for item in calendar_scenario_history if isinstance(item, dict)] if isinstance(calendar_scenario_history, list) else []
+    today = now.date().isoformat() if now else None
+    current_scenarios = [item for item in scenario_rows if not today or str(item.get("date") or "") == today]
+    calendar_scenarios = []
+    captured_scenarios = 0
+    for item in reversed(current_scenarios):
+        pre = item.get("pre") if isinstance(item.get("pre"), dict) else {}
+        post = item.get("post") if isinstance(item.get("post"), dict) else {}
+        if not pre and not post:
+            continue
+        actual = post.get("actual") or "dado ainda não divulgado"
+        consensus = post.get("forecast") or pre.get("forecast") or "consenso indisponível"
+        surprise = post.get("surprise_label") or "resultado pendente"
+        before = pre.get("operational_summary") or pre.get("risk_classification") or "cenário pré-evento não registrado"
+        after = post.get("operational_summary") or post.get("risk_classification") or surprise
+        calendar_scenarios.append(
+            clean_text(
+                f"{item.get('event') or 'Evento'}: antes {before}; resultado {actual} vs. consenso {consensus} "
+                f"({surprise}); cenário posterior {after}"
+            )
+        )
+        captured_scenarios += 1
+        if captured_scenarios >= 2:
+            break
+
+    valid_moves = sum(
+        _number(item.get("pct")) is not None or _number(item.get("delta")) is not None
+        for item in changes.values() if isinstance(item, dict)
+    )
+    summary_text = "Resumo do dia: " + "; ".join(summary_parts)
+    status = "available" if valid_moves else "partial" if captured_scenarios else "insufficient"
+    snapshot = _snapshot(
+        "summary", "Resumo · análise do dia e leitura cruzada",
+        ["world_indices", "us_equities", "us_rates", "br_di", "fx", "brazil_em", "commodities", "crypto", "volatility"],
+        summary_text or "A página Resumo ainda não produziu uma leitura integrada.",
+        signals=signals,
+        metrics={"assets_with_reference": valid_moves, "cross_asset_points": len(cross_rows), "calendar_scenarios": len(current_scenarios)},
+        source="Página Resumo · análise do dia, leitura cruzada e cenários do calendário",
+        status=status,
+        limitations=["A leitura cruzada normaliza movimentos dentro de cada classe; bases de 24h, fechamento e yields não são diretamente equivalentes."],
+        freshness_limit_seconds=1800,
+        now=now,
+    )
+    snapshot["calendar_scenarios"] = calendar_scenarios
+    return snapshot
 
 
 def fx_command_center_snapshot(payload: Any, *, now: datetime | None = None) -> dict[str, Any]:
@@ -433,6 +524,7 @@ def volatility_snapshot(asset: str, interpretation: Any, quality: Any, captured_
 
 
 PAGE_REGISTRY = {
+    "summary": {"label": "Resumo · análise do dia e leitura cruzada", "asset_classes": ["world_indices", "us_equities", "us_rates", "br_di", "fx", "brazil_em", "commodities", "crypto", "volatility"]},
     "terminal_global": {"label": "Terminal Global · Intraday Performance", "asset_classes": ["world_indices", "us_rates", "fx", "commodities"]},
     "terminal_trading": {"label": "Terminal de Trading", "asset_classes": ["world_indices", "us_rates", "br_di", "fx", "brazil_em", "commodities"]},
     "fx_command_center": {"label": "FX Command Center", "asset_classes": ["fx", "us_rates", "world_indices", "commodities"]},

@@ -418,6 +418,23 @@ def format_context(context: dict[str, Any]) -> str:
         f"CONFIRMAÇÕES: {context.get('confirmations') or []}",
         f"DIVERGÊNCIAS: {context.get('divergences') or []}",
     ]
+    summary_page = next(
+        (page for page in context.get("page_intelligence", []) if page.get("page_id") == "summary"),
+        None,
+    )
+    if summary_page and summary_page.get("signals_usable"):
+        lines.append(
+            "\nLEITURA CONSOLIDADA DA PÁGINA RESUMO: "
+            + str(summary_page.get("summary") or "sem síntese")
+        )
+        lines.extend("- " + str(signal) for signal in (summary_page.get("signals") or [])[:8])
+        lines.extend(
+            "- Cenário do calendário · " + str(item)
+            for item in (summary_page.get("calendar_scenarios") or [])[:2]
+        )
+        lines.extend("- Limitação da Resumo: " + str(note) for note in (summary_page.get("limitations") or [])[:2])
+    elif summary_page and summary_page.get("status") not in {"not_captured", "insufficient"}:
+        lines.append("\nLEITURA DA PÁGINA RESUMO: captura anterior ou sem horário validável; não sustenta leitura atual.")
     di = context.get("di_curve") or {}
     if di.get("available"):
         basis = "fresca" if di.get("basis") in {"fresh", "fresh_partial"} else "última observação, não ao vivo"
@@ -436,6 +453,8 @@ def format_context(context: dict[str, Any]) -> str:
         )
         lines.extend("- " + format_quote(item) for item in section["selected"])
         for page in section.get("page_intelligence", []):
+            if page.get("page_id") == "summary":
+                continue
             if page.get("status") == "not_captured":
                 continue
             age = page.get("age_seconds")
@@ -519,6 +538,19 @@ def render_local_report(context, slot_label, date_str, news, calendar_lines, cal
         f" Cobertura do motor macro: {context.get('coverage_pct', 0)}%; {quote_coverage}; "
         f"{context.get('page_usable_count', 0)}/{context.get('page_total_count', 0)} motores de página com sinal utilizável."
     )
+    summary_page = next(
+        (page for page in context.get("page_intelligence", []) if page.get("page_id") == "summary"),
+        None,
+    )
+    if summary_page and summary_page.get("signals_usable"):
+        summary_signals = "; ".join(str(item) for item in (summary_page.get("signals") or [])[:4])
+        calendar_scenarios = "; ".join(str(item) for item in (summary_page.get("calendar_scenarios") or [])[:2])
+        thesis += (
+            " Leitura integrada da página Resumo: "
+            + str(summary_page.get("summary") or "síntese indisponível")
+            + (f" Evidências: {summary_signals}." if summary_signals else "")
+            + (f" Cenário pré e pós-evento: {calendar_scenarios}." if calendar_scenarios else "")
+        )
 
     market_blocks = []
     for section in context.get("sections", []):
@@ -540,6 +572,8 @@ def render_local_report(context, slot_label, date_str, news, calendar_lines, cal
 
         page_notes = []
         for page in section.get("page_intelligence", []):
+            if page.get("page_id") == "summary":
+                continue
             if page.get("status") == "not_captured":
                 continue
             age = _age_text(page.get("age_seconds")) if page.get("age_seconds") is not None else "idade desconhecida"

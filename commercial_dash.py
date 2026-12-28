@@ -12998,6 +12998,18 @@ def render_resumo_daily_analysis(calendar_events=None, calendar_today=None):
             else:
                 st.info("Histograma aguardando cotações com referência disponível.")
 
+    from execution.market_report_sources import summary_page_snapshot
+
+    _persist_market_report_page_snapshot(
+        summary_page_snapshot(
+            changes,
+            brief_rows,
+            cross_asset_rows,
+            st.session_state.get("resumo_calendar_scenario_history") or [],
+            now=now,
+        )
+    )
+
 
 @st.cache_data(ttl=20, show_spinner=False)
 def _fetch_resumo_crypto_rest_cached():

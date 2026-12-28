@@ -8,6 +8,7 @@ from execution.market_report_sources import (
     cryptodash_snapshot,
     merge_page_snapshot,
     renda_fixa_br_snapshot,
+    summary_page_snapshot,
     terminal_global_snapshot,
     watchlist_quant_snapshot,
 )
@@ -127,6 +128,43 @@ def test_page_intelligence_is_attached_to_matching_asset_class():
     assert crypto_source["signals_usable"] is True
     assert crypto_source["signals"] == ["BTC acima do Realized Price."]
     assert any(item["status"] == "not_captured" for item in sections["crypto"]["page_intelligence"])
+
+
+def test_summary_page_is_collected_once_and_used_in_the_market_report():
+    summary = summary_page_snapshot(
+        {"BTC": {"pct": 1.4}, "SPX": {"pct": 0.6}, "US10Y": {"delta": 0.02}},
+        [
+            ("RISCO GLOBAL", "Ações firmes", "S&P +0,6% · cobertura 1/2", "ALTA"),
+            ("CRIPTO", "Bitcoin avança", "Aguardando ticks frescos da Hyperliquid", "ALTA"),
+        ],
+        [
+            {"key": "BTC", "label": "Bitcoin", "class": "Cripto", "movement": 1.4, "unit": "%", "score": 1.5},
+            {"key": "SPX", "label": "S&P 500", "class": "Índices", "movement": 0.6, "unit": "%", "score": 1.2},
+        ],
+        [{
+            "date": "2026-12-27", "event": "Inflação EUA", "currency": "USD",
+            "pre": {"forecast": "2,8%", "operational_summary": "yields podem recuar"},
+            "post": {"actual": "2,6%", "forecast": "2,8%", "surprise_label": "abaixo do consenso", "operational_summary": "DXY cedeu"},
+        }],
+        now=NOW,
+    )
+    source = {"pages": {"summary": summary}}
+    context = build_operational_context({}, _snapshot(), [], now=NOW, page_intelligence=source)
+    formatted = format_context(context)
+    report = render_local_report(context, "Tarde", "2026-12-27", [], [], "fixture")
+
+    assert summary["page_id"] == "summary"
+    assert summary["status"] == "available"
+    assert "cobertura 1/2" not in " ".join(summary["signals"])
+    assert "frescos" not in " ".join(summary["signals"]).casefold()
+    assert "Inflação EUA" in summary["calendar_scenarios"][0]
+    assert "2,6% vs. consenso 2,8%" in summary["calendar_scenarios"][0]
+    assert "LEITURA CONSOLIDADA DA PÁGINA RESUMO" in formatted
+    assert formatted.count("LEITURA CONSOLIDADA DA PÁGINA RESUMO") == 1
+    assert "Cenário do calendário" in formatted
+    assert "Leitura integrada da página Resumo" in report
+    assert "Cenário pré e pós-evento" in report
+    assert "Bitcoin avança" in report
 
 
 def test_visual_snapshot_keeps_only_the_report_quote_and_calendar_fields():
