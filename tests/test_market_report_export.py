@@ -2,6 +2,7 @@ from execution.market_report_export import (
     build_market_report_markdown,
     build_market_report_pdf,
     build_market_report_visual_pdf,
+    market_report_public_text,
     market_report_filename,
     market_report_visual_quotes,
 )
@@ -42,6 +43,26 @@ def test_markdown_export_marks_missing_values_without_fabricating_data():
     assert "Regime global:** —" in markdown
     assert "Cobertura macro:** —" in markdown
     assert "Sem dados" in markdown
+
+
+def test_reader_narrative_replaces_instrument_codes_and_removes_quote_sources():
+    report = {
+        "report": "KOSPI (^KS11) avançou. A cotação via BingX e WebSocket foi positiva.",
+        "visual_snapshot": {
+            "version": 1,
+            "sections": [{
+                "key": "world_indices",
+                "selected": [{"symbol": "^KS11", "name": "KOSPI (^KS11)", "quote_class": "equity"}],
+            }],
+        },
+    }
+
+    rendered = market_report_public_text(report)
+
+    assert "índice KOSPI" in rendered
+    assert "^KS11" not in rendered
+    assert "BingX" not in rendered
+    assert "WebSocket" not in rendered
 
 
 def test_visual_pdf_uses_snapshot_and_charts_only_fresh_observations():

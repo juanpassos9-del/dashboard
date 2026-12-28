@@ -11466,9 +11466,11 @@ def pagina_terminal():
 
 def _render_market_report_visual(report):
     from execution.market_report_export import (
+        market_report_public_text,
         market_report_visual_snapshot,
         market_report_visual_thesis,
     )
+    from execution.market_report_sources import market_report_asset_name, replace_market_report_asset_codes
 
     snapshot = market_report_visual_snapshot(report)
     thesis = market_report_visual_thesis(report)
@@ -11479,7 +11481,7 @@ def _render_market_report_visual(report):
         metric_cols[0].metric("Regime", report.get("macro_regime") or "—")
         metric_cols[1].metric("Confiança", report.get("confidence") or "—")
         metric_cols[2].metric("Cobertura macro", f"{report['coverage_pct']:.0f}%" if isinstance(report.get("coverage_pct"), (int, float)) else "—")
-        metric_cols[3].metric("Cotações frescas", f"{report.get('quote_fresh_count', '—')}/{report.get('quote_total_count', '—')}")
+        metric_cols[3].metric("Ativos comparáveis", f"{report.get('quote_fresh_count', '—')}/{report.get('quote_total_count', '—')}")
         metric_cols[4].metric("Motores", f"{report.get('page_usable_count', '—')}/{report.get('page_total_count', '—')}")
 
     if snapshot is None:
@@ -11492,26 +11494,14 @@ def _render_market_report_visual(report):
                     continue
                 with cols[index % 2].container(border=True):
                     st.markdown(f"**{section.get('label') or 'Mercado'}**")
-                    st.caption(f"{section.get('fresh_count', 0)}/{section.get('total', 0)} cotações frescas nesta classe")
-                    st.write(section.get("reading") or "Sem leitura de classe registrada.")
+                    st.caption(f"{section.get('fresh_count', 0)}/{section.get('total', 0)} observações comparáveis")
+                    st.write(replace_market_report_asset_codes(section.get("reading") or "Sem leitura de classe registrada."))
         with st.expander("Narrativa operacional completa"):
-            st.markdown(report.get("report", "Relatório sem conteúdo."))
+            st.markdown(market_report_public_text(report))
         return
 
     sections = [section for section in snapshot.get("sections", []) if isinstance(section, dict)]
     by_key = {section.get("key"): section for section in sections}
-    source_names = sorted({
-        str(item.get("source"))
-        for section in sections
-        for item in section.get("selected", [])
-        if isinstance(item, dict) and item.get("source")
-    })
-    if report.get("calendar_source"):
-        source_names.append(str(report.get("calendar_source")))
-    source_caption = "Fontes do snapshot: " + (" · ".join(dict.fromkeys(source_names)) if source_names else "não registradas")
-    if snapshot.get("captured_at") or report.get("market_snapshot_timestamp"):
-        source_caption += f" · Dados de mercado: {snapshot.get('captured_at') or report.get('market_snapshot_timestamp')}"
-    st.caption(source_caption)
     section_order = ["us_rates", "fx", "world_indices", "us_equities", "commodities", "brazil_em", "crypto", "volatility", "br_di"]
     section_labels = {
         "us_rates": "Juros dos EUA", "fx": "Dólar & FX", "world_indices": "Índices globais",
@@ -11529,7 +11519,7 @@ def _render_market_report_visual(report):
             with st.container(border=True):
                 title_col, status_col = st.columns([3, 1])
                 title_col.markdown(f"**{section_labels.get(key, section.get('label', 'Mercado'))}**")
-                status_col.caption(f"{section.get('fresh_count', 0)}/{section.get('total', 0)} frescas")
+                status_col.caption(f"{section.get('fresh_count', 0)}/{section.get('total', 0)} comparáveis")
                 quote_items = [item for item in section.get("selected", []) if isinstance(item, dict)][:4]
                 if quote_items:
                     quote_cols = st.columns(2)
@@ -11543,14 +11533,14 @@ def _render_market_report_visual(report):
                             price_text = "—"
                         move = item.get("change_bps") if quote_class in {"di", "treasury"} else item.get("change")
                         delta = f"{move:+.1f} bps" if quote_class in {"di", "treasury"} and isinstance(move, (int, float)) else f"{move:+.2f}%" if isinstance(move, (int, float)) else None
-                        label = f"{item.get('name') or item.get('symbol') or 'Ativo'} · {item.get('symbol') or ''}"
+                        label = market_report_asset_name(item)
                         if state != "fresh":
-                            label += " · " + {"last_close": "último fechamento", "stale": "atrasada", "unknown": "hora desconhecida"}.get(state, state)
+                            label += " · " + {"last_close": "último fechamento", "stale": "referência anterior", "unknown": "horário não informado"}.get(state, "referência anterior")
                             delta = None
                         quote_cols[quote_index % 2].metric(label, price_text, delta=delta)
                 else:
                     st.caption("Sem instrumentos disponíveis nesta classe no snapshot.")
-                st.caption(section.get("reading") or "Sem leitura de classe.")
+                st.caption(replace_market_report_asset_codes(section.get("reading") or "Sem leitura de classe.", section.get("selected", [])))
 
     with right_col:
         st.markdown("#### Sequência de leitura")
@@ -11566,9 +11556,9 @@ def _render_market_report_visual(report):
                     if first:
                         move = first.get("change_bps") if first.get("quote_class") in {"di", "treasury"} else first.get("change")
                         suffix = " bps" if first.get("quote_class") in {"di", "treasury"} else "%"
-                        st.caption(f"{first.get('symbol', '—')} · {move:+.2f}{suffix}" if isinstance(move, (int, float)) else str(first.get("symbol") or "Cotação fresca"))
+                        st.caption(f"{market_report_asset_name(first)} · {move:+.2f}{suffix}" if isinstance(move, (int, float)) else market_report_asset_name(first))
                     else:
-                        st.caption("Sem cotação fresca")
+                        st.caption("Sem observação comparável")
                     st.caption(f"Cobertura {section.get('fresh_count', 0)}/{section.get('total', 0)}")
 
         import plotly.graph_objects as go
@@ -11591,7 +11581,7 @@ def _render_market_report_visual(report):
             performance.reverse()
             fig = go.Figure(go.Bar(
                 x=[item["change"] for item in performance],
-                y=[item.get("name") or item.get("symbol") for item in performance],
+                y=[market_report_asset_name(item) for item in performance],
                 orientation="h",
                 marker_color=["#20C985" if item["change"] >= 0 else "#F04E5E" for item in performance],
                 text=[f"{item['change']:+.2f}%" for item in performance],
@@ -11610,7 +11600,7 @@ def _render_market_report_visual(report):
             rates.reverse()
             fig = go.Figure(go.Bar(
                 x=[item["change_bps"] for item in rates],
-                y=[item.get("name") or item.get("symbol") for item in rates],
+                y=[market_report_asset_name(item) for item in rates],
                 orientation="h",
                 marker_color=["#F04E5E" if item["change_bps"] >= 0 else "#20C985" for item in rates],
                 text=[f"{item['change_bps']:+.1f} bps" for item in rates],
@@ -11628,7 +11618,7 @@ def _render_market_report_visual(report):
     if agenda:
         agenda_rows = [{
             "Horário (BRT)": item.get("time") or "—",
-            "Evento": item.get("event") or "—",
+            "Evento": replace_market_report_asset_codes(item.get("event") or "—", [quote for section in sections for quote in section.get("selected", []) if isinstance(quote, dict)]),
             "Região": item.get("currency") or "—",
             "Atual": item.get("actual") or "—",
             "Consenso": item.get("forecast") or "—",
@@ -11639,7 +11629,7 @@ def _render_market_report_visual(report):
     else:
         st.info("Nenhum evento do calendário foi persistido nesta leitura.")
     with st.expander("Narrativa operacional completa"):
-        st.markdown(report.get("report", "Relatório sem conteúdo."))
+        st.markdown(market_report_public_text(report))
 
 
 @st.fragment(run_every=300)
@@ -11746,6 +11736,7 @@ def render_operational_market_report():
         build_market_report_pdf,
         build_market_report_visual_pdf,
         market_report_filename,
+        market_report_public_text,
         market_report_visual_snapshot,
     )
     view_mode = st.radio(
@@ -11778,10 +11769,7 @@ def render_operational_market_report():
         help=None if visual_snapshot else "Esta leitura histórica não contém o snapshot estruturado necessário para montar o painel visual.",
         use_container_width=True,
     )
-    st.caption(
-        f"{report.get('slot_label', 'Leitura do dia')} · {report.get('updated_at', 'horário indisponível')} · "
-        f"Redação: {report.get('provider', 'indisponível')}"
-    )
+    st.caption(f"{report.get('slot_label', 'Leitura do dia')} · {report.get('updated_at', 'horário indisponível')}")
     if report.get("schema_version") != "page_intelligence_v2":
         st.info("Este registro foi gerado no formato anterior. Use ‘Atualizar relatório operacional’ para incluir as capturas dos motores das páginas; o histórico antigo foi preservado.")
 
@@ -11798,16 +11786,6 @@ def render_operational_market_report():
     if report.get("regime_basis"):
         st.caption(f"Base do regime: {report['regime_basis']}.")
 
-    data_quality = report.get("data_quality") or {}
-    if data_quality:
-        stale_assets = data_quality.get("stale_assets") or []
-        unknown_assets = data_quality.get("unknown_timestamp_assets") or []
-        freshness_note = (
-            f"Cotações frescas: {data_quality.get('fresh_assets', 0)} · último fechamento: {data_quality.get('last_close_assets', 0)} · "
-            f"atrasadas: {len(stale_assets)} · horário desconhecido: {len(unknown_assets)}"
-        )
-        st.caption(freshness_note)
-
     quote_fresh = report.get("quote_fresh_count")
     quote_total = report.get("quote_total_count")
     page_usable = report.get("page_usable_count")
@@ -11815,7 +11793,7 @@ def render_operational_market_report():
     if isinstance(quote_fresh, int) and isinstance(quote_total, int):
         quote_pct = report.get("quote_coverage_pct", 0)
         st.caption(
-            f"Cobertura de cotações: {quote_fresh}/{quote_total} frescas ({quote_pct}%) · "
+            f"Ativos com variação comparável: {quote_fresh}/{quote_total} ({quote_pct}%) · "
             f"motores de página utilizáveis: {page_usable or 0}/{page_total or 0}."
         )
 
@@ -11825,7 +11803,7 @@ def render_operational_market_report():
         st.caption(f"Motores de páginas com leitura utilizável: {usable}/{len(page_sources)}. Capturas ausentes, insuficientes ou antigas aparecem identificadas na classe correspondente.")
 
     with st.container(border=True):
-        st.markdown(report.get("report", "Relatório sem conteúdo."))
+        st.markdown(market_report_public_text(report))
 
 
 def pagina_market_report():

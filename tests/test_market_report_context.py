@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 import json
 
 from execution.market_report_context import build_operational_context, build_visual_snapshot, render_local_report
-from execution.market_report_context import format_context
+from execution.market_report_context import format_context, format_quote
 from execution.market_report_sources import (
     assess_page_snapshots,
     cryptodash_snapshot,
@@ -64,11 +64,11 @@ def test_market_sections_separate_fresh_quotes_from_stale_references():
     sections = {section["key"]: section for section in context["sections"]}
 
     assert sections["world_indices"]["fresh_count"] == 2
-    assert sections["world_indices"]["reading"] == "Predomínio positivo nas cotações frescas."
+    assert sections["world_indices"]["reading"] == "Predomínio positivo entre os ativos observados."
     assert sections["us_equities"]["fresh_count"] == 0
     assert sections["us_equities"]["last_close_count"] == 1
     assert sections["us_equities"]["stale_count"] == 1
-    assert sections["us_equities"]["reading"].startswith("Sem cotações")
+    assert sections["us_equities"]["reading"].startswith("Sem observações atuais")
     assert sections["brazil_em"]["fresh_count"] == 2
     assert sections["crypto"]["selected"][0]["symbol"] == "BTC-USD"
     assert sections["commodities"]["selected"][0]["symbol"] == "BZ=F"
@@ -80,9 +80,9 @@ def test_local_report_marks_stale_quotes_as_reference_not_current_signal():
 
     assert "### Panorama operacional" in report
     assert "### Leitura por mercado" in report
-    assert "Sem cotações dentro do limite de frescor" in report
-    assert "ATRASADO/REFERÊNCIA" in report
-    assert "ÚLTIMO FECHAMENTO" in report
+    assert "Sem observações atuais suficientes para confirmação intradiária" in report
+    assert "referência anterior" in report
+    assert "último fechamento" in report
     assert "sem viés intradiário" in report
 
 
@@ -95,12 +95,29 @@ def test_coverage_is_separated_and_fallback_builds_a_market_narrative():
     assert context["quote_total_count"] >= context["quote_fresh_count"]
     assert context["page_total_count"] == len(context["page_intelligence"])
     assert "motor macro" in formatted
-    assert "cotações frescas" in formatted
-    assert "sinal utilizável" in formatted
+    assert "ativos com variação comparável" in formatted
+    assert "motores utilizáveis" in formatted
     assert "A leitura começa pelos juros americanos" in report
     assert "O dólar/FX é o próximo filtro" in report
     assert "co-movimento, por si só, não prova causalidade" in report
     assert "sem captura persistida" not in report
+
+
+def test_reader_quote_name_hides_exchange_code_and_quote_provider():
+    quote = {
+        "symbol": "^KS11",
+        "name": "KOSPI (^KS11)",
+        "price": 2840.5,
+        "change": 0.7,
+        "quote_class": "equity",
+        "source": "BingX",
+    }
+
+    rendered = format_quote(quote)
+
+    assert "índice KOSPI" in rendered
+    assert "^KS11" not in rendered
+    assert "BingX" not in rendered
 
 
 def test_page_intelligence_is_attached_to_matching_asset_class():

@@ -16,6 +16,8 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import HRFlowable, Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+from execution.market_report_sources import market_report_asset_name, replace_market_report_asset_codes
+
 
 NAVY = colors.HexColor("#111923")
 NAVY_LIGHT = colors.HexColor("#1B2733")
@@ -31,6 +33,31 @@ def _display(value: Any, fallback: str = "—") -> str:
     return str(value)
 
 
+def market_report_public_text(report: dict[str, Any]) -> str:
+    """Reader-facing narrative without instrument codes or quote-source attribution."""
+    snapshot = market_report_visual_snapshot(report) or {}
+    quotes = [
+        quote
+        for section in snapshot.get("sections", []) if isinstance(section, dict)
+        for quote in section.get("selected", []) if isinstance(quote, dict)
+    ]
+    text = replace_market_report_asset_codes(report.get("report") or "Relatório sem conteúdo.", quotes)
+    providers = r"Yahoo\s+Finance|Hyperliquid|BingX|Binance(?:US)?|OKX|Deribit|TradingView|Investing\.com|Koyfin|WebSocket|\bREST\b"
+    text = re.sub(
+        rf"\b(?:fonte(?:s)?(?:\s+de\s+dados)?|provedor(?:es)?(?:\s+de\s+dados)?|dados?)\s*:?\s*(?:obtidos?|extraídos?|coletados?)?\s*(?:do|da|de|pela|pelo|via)?\s*(?:{providers})\b",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(rf"\b(?:obtido(?:s)?|extraído(?:s)?|coletado(?:s)?|via|pela|pelo|de|da|do|segundo)\s+(?:{providers})\b", "", text, flags=re.IGNORECASE)
+    text = re.sub(rf"\s+(?:e|ou)\s+(?:{providers})\b", "", text, flags=re.IGNORECASE)
+    text = re.sub(rf"\b(?:{providers})\b", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s{2,}", " ", text)
+    text = re.sub(r"[ \t]+([,.;:])", r"\1", text)
+    text = re.sub(r"\n[ \t]+", "\n", text)
+    return text.strip()
+
+
 def build_market_report_markdown(report: dict[str, Any]) -> str:
     """Return a portable Markdown copy with metadata from the selected report."""
     lines = [
@@ -39,16 +66,14 @@ def build_market_report_markdown(report: dict[str, Any]) -> str:
         f"- **Leitura:** {_display(report.get('slot_label', report.get('slot')))}",
         f"- **Data:** {_display(report.get('date'))}",
         f"- **Atualizado em:** {_display(report.get('updated_at'))}",
-        f"- **Redação:** {_display(report.get('provider'))}",
         f"- **Regime global:** {_display(report.get('macro_regime'))}",
         f"- **Score macro:** {_display(report.get('macro_score'))}",
         f"- **Confiança:** {_display(report.get('confidence'))}",
         f"- **Cobertura macro:** {_display(report.get('coverage_pct'))}%" if report.get("coverage_pct") is not None else "- **Cobertura macro:** —",
-        f"- **Calendário:** {_display(report.get('calendar_source'))}",
         "",
         "---",
         "",
-        str(report.get("report") or "Relatório sem conteúdo."),
+        market_report_public_text(report),
         "",
         "---",
         "Exportado do TTS Dashboard. Leitura informativa baseada nos dados registrados nesta execução.",
@@ -95,7 +120,7 @@ def market_report_visual_quotes(report: dict[str, Any], section_keys: set[str] |
 
 
 def market_report_visual_thesis(report: dict[str, Any]) -> str:
-    text = str(report.get("report") or "")
+    text = market_report_public_text(report)
     match = re.search(r"^###\s+Panorama operacional\s*\n(.*?)(?=\n###\s|\Z)", text, flags=re.M | re.S | re.I)
     candidate = match.group(1) if match else ""
     if not candidate:
@@ -214,7 +239,7 @@ def build_market_report_pdf(report: dict[str, Any]) -> bytes:
     slot = _display(report.get("slot_label", report.get("slot")))
     updated = _display(report.get("updated_at"))
     story.append(Paragraph(_inline_markup(f"{slot} · {date}"), ParagraphStyle("ReportSubhead", parent=styles["h1"], fontSize=15, leading=18, spaceBefore=0, spaceAfter=3)))
-    story.append(Paragraph(f"Atualizado em {escape(updated)} · Redação: {escape(_display(report.get('provider')))}", ParagraphStyle("ReportMeta", parent=styles["body"], fontSize=8, textColor=MUTED, spaceAfter=10)))
+    story.append(Paragraph(f"Atualizado em {escape(updated)}", ParagraphStyle("ReportMeta", parent=styles["body"], fontSize=8, textColor=MUTED, spaceAfter=10)))
 
     metric_items = [
         ("REGIME GLOBAL", _display(report.get("macro_regime"))),
@@ -237,15 +262,14 @@ def build_market_report_pdf(report: dict[str, Any]) -> bytes:
     story.extend([metric_table, Spacer(1, 7)])
     quality = report.get("data_quality") if isinstance(report.get("data_quality"), dict) else {}
     details = [
-        f"Cotações frescas: {report.get('quote_fresh_count', '—')}/{report.get('quote_total_count', '—')}",
+        f"Ativos com variação comparável: {report.get('quote_fresh_count', '—')}/{report.get('quote_total_count', '—')}",
         f"Motores de página utilizáveis: {report.get('page_usable_count', '—')}/{report.get('page_total_count', '—')}",
-        f"Calendário: {_display(report.get('calendar_source'))}",
     ]
     if quality:
         details.append(f"Cotações atrasadas: {len(quality.get('stale_assets') or [])}")
     story.append(Paragraph(escape("  ·  ".join(details)), ParagraphStyle("ReportDetails", parent=styles["body"], fontSize=7.5, textColor=MUTED, spaceAfter=7)))
     story.append(HRFlowable(width="100%", thickness=1, color=GOLD, spaceBefore=2, spaceAfter=7))
-    story.extend(_markdown_blocks(str(report.get("report") or "Relatório sem conteúdo."), styles))
+    story.extend(_markdown_blocks(market_report_public_text(report), styles))
     doc.build(story, onFirstPage=draw_chrome, onLaterPages=draw_chrome)
     return output.getvalue()
 
@@ -255,7 +279,7 @@ def _chart_png(rows: list[dict[str, Any]], title: str, key: str, suffix: str) ->
     for row in rows:
         value = row.get(key)
         if isinstance(value, (int, float)) and math.isfinite(value):
-            values.append((str(row.get("name") or row.get("symbol") or "Ativo"), float(value)))
+            values.append((market_report_asset_name(row), float(value)))
     if not values:
         return None
     values = sorted(values, key=lambda item: abs(item[1]), reverse=True)[:9]
@@ -318,7 +342,7 @@ def build_market_report_visual_pdf(report: dict[str, Any]) -> bytes:
         canvas.line(12 * mm, 10 * mm, width - 12 * mm, 10 * mm)
         canvas.setFont("Helvetica", 6.5)
         canvas.setFillColor(MUTED)
-        canvas.drawString(12 * mm, 6 * mm, "TTS Dashboard · Snapshot da leitura selecionada; observações atrasadas não entram nos gráficos de variação.")
+        canvas.drawString(12 * mm, 6 * mm, "TTS Dashboard · Leitura informativa baseada no registro selecionado.")
         canvas.drawRightString(width - 12 * mm, 6 * mm, f"Página {document.page}")
         canvas.restoreState()
 
@@ -329,7 +353,7 @@ def build_market_report_visual_pdf(report: dict[str, Any]) -> bytes:
         ("REGIME", _display(report.get("macro_regime"))),
         ("CONFIANÇA", _display(report.get("confidence"))),
         ("COBERTURA MACRO", f"{report['coverage_pct']:.0f}%" if isinstance(report.get("coverage_pct"), (int, float)) else "—"),
-        ("COTAÇÕES FRESCAS", f"{report.get('quote_fresh_count', '—')}/{report.get('quote_total_count', '—')}"),
+        ("ATIVOS OBSERVADOS", f"{report.get('quote_fresh_count', '—')}/{report.get('quote_total_count', '—')}"),
         ("MOTORES", f"{report.get('page_usable_count', '—')}/{report.get('page_total_count', '—')}"),
     ]
     cards = [[Paragraph(f"<font color='#637180'><b>{escape(label)}</b></font><br/><font size='9'><b>{escape(value)}</b></font>", body) for label, value in summary_cells]]
@@ -343,17 +367,16 @@ def build_market_report_visual_pdf(report: dict[str, Any]) -> bytes:
         quotes = [item for item in section.get("selected", []) if isinstance(item, dict)][:3]
         quote_lines = []
         for quote in quotes:
-            name = escape(str(quote.get("name") or quote.get("symbol") or "Ativo"))
-            symbol = escape(str(quote.get("symbol") or ""))
+            name = escape(market_report_asset_name(quote))
             price = quote.get("price")
             price_text = f"{price:,.4f}" if isinstance(price, (int, float)) and abs(price) < 10 else f"{price:,.2f}" if isinstance(price, (int, float)) else "—"
             move = quote.get("change_bps") if quote.get("quote_class") in {"di", "treasury"} else quote.get("change")
             suffix = " bps" if quote.get("quote_class") in {"di", "treasury"} else "%"
             move_text = f" · {move:+.2f}{suffix}" if isinstance(move, (int, float)) else ""
-            state = str(quote.get("state") or "unknown").upper().replace("_", " ")
-            quote_lines.append(f"<b>{name}</b> <font color='#637180'>({symbol})</font>: {price_text}{move_text} <font color='#637180'>[{escape(state)}]</font>")
-        reading_text = escape(str(section.get("reading") or "Sem leitura registrada."))
-        coverage = f"{section.get('fresh_count', 0)}/{section.get('total', 0)} frescas"
+            state = {"last_close": " · último fechamento", "stale": " · referência anterior", "unknown": " · horário não informado"}.get(quote.get("state"), "")
+            quote_lines.append(f"<b>{name}</b>: {price_text}{move_text}<font color='#637180'>{escape(state)}</font>")
+        reading_text = escape(replace_market_report_asset_codes(section.get("reading") or "Sem leitura registrada.", section.get("selected", [])))
+        coverage = f"{section.get('fresh_count', 0)}/{section.get('total', 0)} observações comparáveis"
         content = f"<b>{escape(str(section.get('label') or 'Mercado'))}</b> <font color='#637180'>· {coverage}</font><br/>{reading_text}"
         if quote_lines:
             content += "<br/>" + "<br/>".join(quote_lines)
@@ -368,7 +391,7 @@ def build_market_report_visual_pdf(report: dict[str, Any]) -> bytes:
     quote_rows = market_report_visual_quotes(report)
     performance_rows = [row for row in quote_rows if row.get("change") is not None and row.get("quote_class") not in {"di", "treasury"} and any(section.get("key") in {"world_indices", "us_equities", "brazil_em", "crypto", "commodities"} and row in section.get("selected", []) for section in sections)]
     rate_rows = [row for row in quote_rows if row.get("change_bps") is not None and row.get("quote_class") in {"di", "treasury"}]
-    performance_chart = _chart_png(performance_rows, "Variação das cotações frescas (%)", "change", "%")
+    performance_chart = _chart_png(performance_rows, "Variação observada (%)", "change", "%")
     rates_chart = _chart_png(rate_rows, "Movimento de juros (bps)", "change_bps", " bps")
     if section_table:
         story.extend([section_table, Spacer(1, 5)])
@@ -376,11 +399,11 @@ def build_market_report_visual_pdf(report: dict[str, Any]) -> bytes:
     if performance_chart:
         chart_cells.append(Image(performance_chart, width=125 * mm, height=min(64 * mm, max(24 * mm, len(performance_rows) * 5.2 * mm * 125 / 95))))
     else:
-        chart_cells.append(Paragraph("Variação: sem observações frescas com percentual no snapshot.", small))
+        chart_cells.append(Paragraph("Variação: sem observações comparáveis com percentual.", small))
     if rates_chart:
         chart_cells.append(Image(rates_chart, width=125 * mm, height=min(58 * mm, max(22 * mm, len(rate_rows) * 5.2 * mm * 125 / 95))))
     else:
-        chart_cells.append(Paragraph("Juros: sem movimentos frescos em pontos-base no snapshot.", small))
+        chart_cells.append(Paragraph("Juros: sem movimentos comparáveis em pontos-base.", small))
     charts_table = Table([chart_cells], colWidths=[(page_size[0] - 24 * mm) / 2] * 2)
     charts_table.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3), ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2)]))
     story.extend([charts_table, Spacer(1, 5)])
@@ -390,7 +413,7 @@ def build_market_report_visual_pdf(report: dict[str, Any]) -> bytes:
     if agenda:
         agenda_data = [["Horário (BRT)", "Evento", "Região", "Atual", "Consenso", "Anterior", "Impacto"]]
         for event in agenda[:8]:
-            agenda_data.append([str(event.get("time") or "—"), str(event.get("event") or "—"), str(event.get("currency") or "—"), str(event.get("actual") or "—"), str(event.get("forecast") or "—"), str(event.get("previous") or "—"), str(event.get("impact") or "—")])
+            agenda_data.append([str(event.get("time") or "—"), replace_market_report_asset_codes(event.get("event") or "—", quote_rows), str(event.get("currency") or "—"), str(event.get("actual") or "—"), str(event.get("forecast") or "—"), str(event.get("previous") or "—"), str(event.get("impact") or "—")])
         agenda_table = Table([[Paragraph(escape(cell), small) for cell in row] for row in agenda_data], colWidths=[18 * mm, 83 * mm, 18 * mm, 25 * mm, 25 * mm, 25 * mm, 20 * mm], repeatRows=1)
         agenda_table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), NAVY_LIGHT), ("TEXTCOLOR", (0, 0), (-1, 0), colors.white), ("BACKGROUND", (0, 1), (-1, -1), PALE), ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#D7DEE4")), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4), ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]))
         story.append(agenda_table)
@@ -398,6 +421,6 @@ def build_market_report_visual_pdf(report: dict[str, Any]) -> bytes:
         story.append(Paragraph("Nenhum evento do calendário foi persistido nesta leitura.", body))
 
     story.extend([Spacer(1, 5), Paragraph("Narrativa operacional", heading)])
-    story.extend(_markdown_blocks(str(report.get("report") or "Relatório sem conteúdo."), {"body": body, "bullet": body, "h1": heading, "h2": heading, "h3": heading, "table_cell": small}))
+    story.extend(_markdown_blocks(market_report_public_text(report), {"body": body, "bullet": body, "h1": heading, "h2": heading, "h3": heading, "table_cell": small}))
     doc.build(story, onFirstPage=draw_chrome, onLaterPages=draw_chrome)
     return output.getvalue()

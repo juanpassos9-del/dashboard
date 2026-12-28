@@ -8,7 +8,11 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from execution.market_data_engine import FRESHNESS_LIMITS_SECONDS, quote_age_seconds
-from execution.market_report_sources import assess_page_snapshots
+from execution.market_report_sources import (
+    assess_page_snapshots,
+    market_report_asset_name,
+    replace_market_report_asset_codes,
+)
 
 
 def _number(value: Any) -> float | None:
@@ -190,6 +194,7 @@ def _age_text(seconds: float | None) -> str:
 
 
 def format_quote(item: dict[str, Any]) -> str:
+    name = market_report_asset_name(item)
     price = item.get("price")
     if price is None:
         price_text = "preço indisponível"
@@ -202,13 +207,12 @@ def format_quote(item: dict[str, Any]) -> str:
         move = f"; {item['change_bps']:+.1f} bps" if item.get("change_bps") is not None else ""
     else:
         move = f"; {item['change']:+.2f}%" if item.get("change") is not None else ""
-    state = {
-        "fresh": "FRESCO",
-        "last_close": "ÚLTIMO FECHAMENTO",
-        "stale": "ATRASADO/REFERÊNCIA",
-        "unknown": "HORÁRIO DESCONHECIDO",
-    }.get(item["state"], item["state"].upper())
-    return f"{item['symbol']} {item['name']}: {price_text}{move} | {state} ({_age_text(item['age_seconds'])}) | {item['source']}"
+    qualifier = {
+        "last_close": " · último fechamento",
+        "stale": " · referência anterior",
+        "unknown": " · horário não informado",
+    }.get(item.get("state"), "")
+    return f"{name}: {price_text}{move}{qualifier}"
 
 
 def _section_specs(global_data: Any):
@@ -232,19 +236,19 @@ def _section_specs(global_data: Any):
 
 def _section_reading(key: str, kind: str, fresh: list[dict[str, Any]]) -> str:
     if not fresh:
-        return "Sem cotações dentro do limite de frescor; viés atual suspenso."
+        return "Sem observações atuais suficientes; viés direcional suspenso."
     if kind in {"rates", "fx", "commodities", "volatility"}:
         return "Leitura por instrumento; não agregar direções com unidades ou exposições diferentes."
     moves = [item["change"] for item in fresh if item["change"] is not None]
     if len(moves) < 2:
-        return "Cobertura fresca insuficiente para uma leitura ampla da classe."
+        return "Poucas observações comparáveis para uma leitura ampla da classe."
     threshold = 0.15 if key in {"world_indices", "us_equities", "brazil_em"} else 0.5
     positive = sum(value > threshold for value in moves)
     negative = sum(value < -threshold for value in moves)
     if positive / len(moves) >= 0.6:
-        return "Predomínio positivo nas cotações frescas."
+        return "Predomínio positivo entre os ativos observados."
     if negative / len(moves) >= 0.6:
-        return "Predomínio negativo nas cotações frescas."
+        return "Predomínio negativo entre os ativos observados."
     return "Movimento misto, sem maioria direcional clara."
 
 
@@ -410,13 +414,19 @@ def build_visual_snapshot(context: dict[str, Any], calendar_events: Any) -> dict
 
 
 def format_context(context: dict[str, Any]) -> str:
+    report_quotes = [
+        quote
+        for section in context.get("sections", [])
+        for quote in section.get("selected", [])
+        if isinstance(quote, dict)
+    ]
     lines = [
         f"REGIME GLOBAL: {context.get('regime')} | base: {context.get('regime_basis')} | score {context.get('score')} | confiança {context.get('confidence')}.",
-        f"COBERTURAS DISTINTAS: motor macro {context.get('coverage_pct', 0)}%; cotações frescas {context.get('quote_fresh_count', 0)}/{context.get('quote_total_count', 0)} ({context.get('quote_coverage_pct', 0)}%); classes com cotação fresca {context.get('sections_with_fresh_quotes', 0)}/{context.get('sections_total', 0)}; páginas/motores com sinal utilizável {context.get('page_usable_count', 0)}/{context.get('page_total_count', 0)}.",
-        f"CURVA EUA: {context.get('curve') or {}}",
-        f"RTD BRASIL: {context.get('dashboard_rtd') or {}}",
-        f"CONFIRMAÇÕES: {context.get('confirmations') or []}",
-        f"DIVERGÊNCIAS: {context.get('divergences') or []}",
+        f"COBERTURA: motor macro {context.get('coverage_pct', 0)}%; ativos com variação comparável {context.get('quote_fresh_count', 0)}/{context.get('quote_total_count', 0)} ({context.get('quote_coverage_pct', 0)}%); classes cobertas {context.get('sections_with_fresh_quotes', 0)}/{context.get('sections_total', 0)}; páginas/motores utilizáveis {context.get('page_usable_count', 0)}/{context.get('page_total_count', 0)}.",
+        "CURVA EUA: " + replace_market_report_asset_codes(context.get("curve") or {}, report_quotes),
+        "RTD BRASIL: " + replace_market_report_asset_codes(context.get("dashboard_rtd") or {}, report_quotes),
+        "CONFIRMAÇÕES: " + replace_market_report_asset_codes(context.get("confirmations") or [], report_quotes),
+        "DIVERGÊNCIAS: " + replace_market_report_asset_codes(context.get("divergences") or [], report_quotes),
     ]
     summary_page = next(
         (page for page in context.get("page_intelligence", []) if page.get("page_id") == "summary"),
@@ -425,11 +435,14 @@ def format_context(context: dict[str, Any]) -> str:
     if summary_page and summary_page.get("signals_usable"):
         lines.append(
             "\nLEITURA CONSOLIDADA DA PÁGINA RESUMO: "
-            + str(summary_page.get("summary") or "sem síntese")
+            + replace_market_report_asset_codes(summary_page.get("summary") or "sem síntese", report_quotes)
         )
-        lines.extend("- " + str(signal) for signal in (summary_page.get("signals") or [])[:8])
         lines.extend(
-            "- Cenário do calendário · " + str(item)
+            "- " + replace_market_report_asset_codes(signal, report_quotes)
+            for signal in (summary_page.get("signals") or [])[:8]
+        )
+        lines.extend(
+            "- Cenário do calendário · " + replace_market_report_asset_codes(item, report_quotes)
             for item in (summary_page.get("calendar_scenarios") or [])[:2]
         )
         lines.extend("- Limitação da Resumo: " + str(note) for note in (summary_page.get("limitations") or [])[:2])
@@ -437,36 +450,29 @@ def format_context(context: dict[str, Any]) -> str:
         lines.append("\nLEITURA DA PÁGINA RESUMO: captura anterior ou sem horário validável; não sustenta leitura atual.")
     di = context.get("di_curve") or {}
     if di.get("available"):
-        basis = "fresca" if di.get("basis") in {"fresh", "fresh_partial"} else "última observação, não ao vivo"
         points = [point for point in (di.get("front"), di.get("middle"), di.get("long")) if point]
         lines.append(
-            "CURVA DI BRASIL: " + basis + " | " + di.get("shape", "") +
+            "CURVA DI BRASIL: " + di.get("shape", "") +
             f" | inclinação {((di.get('slope_pp') or 0) * 100):+.1f} bps | " +
-            "; ".join(f"{point['symbol']} {point['rate']:.3f}%" for point in points) +
+            "; ".join(f"{market_report_asset_name(point)} {point['rate']:.3f}%" for point in points) +
             f" | regime temporal: {(di.get('temporal') or {}).get('label', 'suspenso')}"
         )
     for section in context.get("sections", []):
-        lines.append(
-            f"\n{section['label'].upper()}: {section['reading']} "
-            f"Frescas {section['fresh_count']}/{section['total']}; último fechamento {section['last_close_count']}; "
-            f"atrasadas {section['stale_count']}; horário desconhecido {section['unknown_count']}."
-        )
+        lines.append(f"\n{section['label'].upper()}: {section['reading']}")
         lines.extend("- " + format_quote(item) for item in section["selected"])
         for page in section.get("page_intelligence", []):
             if page.get("page_id") == "summary":
                 continue
             if page.get("status") == "not_captured":
                 continue
-            age = page.get("age_seconds")
-            age_label = _age_text(age) if age is not None else "idade desconhecida"
             page_status = str(page.get("status") or "partial").upper()
-            lines.append(
-                f"- PÁGINA {page.get('page_label')} [{page_status}; captura {age_label}; "
-                f"dados de {page.get('data_as_of') or 'referência não informada'}; fonte {page.get('source') or 'não informada'}]: "
-                f"{page.get('summary') or 'sem resumo'}"
-            )
+            page_summary = replace_market_report_asset_codes(page.get("summary") or "sem resumo", report_quotes)
+            lines.append(f"- PÁGINA {page.get('page_label')} [{page_status}]: {page_summary}")
             if page.get("signals_usable"):
-                lines.extend("  · " + str(signal) for signal in (page.get("signals") or [])[:5])
+                lines.extend(
+                    "  · " + replace_market_report_asset_codes(signal, report_quotes)
+                    for signal in (page.get("signals") or [])[:5]
+                )
             elif page.get("status") == "unknown_time":
                 lines.append("  · Sinais suprimidos: horário da captura desconhecido.")
             elif page.get("source_status") == "insufficient":
@@ -481,15 +487,16 @@ def build_prompt(context, slot_label, date_str, news_context, calendar_context, 
     section_headers = "\n".join(f"### {section['label']}" for section in context.get("sections", []))
     return f"""Você é o único analista responsável pelo Market Report operacional de {date_str} — leitura {slot_label}.
 
-Use exclusivamente os fatos do contexto abaixo. A análise macro determinística é parte do seu contexto, não um segundo analista. Não invente dados, não trate dados atrasados como atuais, não chame regime de último fechamento de regime intradiário e não transforme inferências em ordens de compra/venda.
-Escreva como uma única narrativa de mesa: apresente a tese, percorra os mercados em sequência e explique como cada classe pode transmitir ou confirmar pressão na seguinte. Só chame uma relação de confirmação quando os dados frescos sustentarem os dois lados; caso contrário, descreva-a como mecanismo a acompanhar. Não use frases genéricas como “o mercado tende a precificar” sem evidência específica. Diferencie cobertura do motor macro, cobertura das cotações e cobertura das páginas.
+Use exclusivamente os fatos do contexto abaixo. A análise macro determinística é parte do seu contexto, não um segundo analista. Não invente dados, não trate referências anteriores como cotações atuais, não chame regime de último fechamento de regime intradiário e não transforme inferências em ordens de compra/venda.
+Escreva como uma única narrativa de mesa: apresente a tese, percorra os mercados em sequência e explique como cada classe pode transmitir ou confirmar pressão na seguinte. Só chame uma relação de confirmação quando os dados sustentarem os dois lados; caso contrário, descreva-a como mecanismo a acompanhar. Não use frases genéricas como “o mercado tende a precificar” sem evidência específica. Diferencie cobertura do motor macro, cobertura das cotações e cobertura das páginas.
+Na redação, use apenas o nome legível do ativo e sua classe quando útil (por exemplo, “índice KOSPI”, “Petrobras”, “Treasury de 10 anos”). Nunca exponha ticker, código de contrato, símbolo de bolsa, corretora ou provedor das cotações. Não liste fontes técnicas; use proveniência apenas internamente.
 
 CONTEXTO E QUALIDADE DOS DADOS
 {format_context(context)}
 
-As capturas de páginas são saídas dos motores existentes. Integre-as sem substituir suas metodologias. Captura marcada como STALE é apenas referência anterior; NOT_CAPTURED/INSUFFICIENT/UNKNOWN_TIME não sustenta viés atual. Preserve limitações, períodos e fontes de cada motor.
+As capturas de páginas são saídas dos motores existentes. Integre-as sem substituir suas metodologias. Captura marcada como STALE é apenas referência anterior; NOT_CAPTURED/INSUFFICIENT/UNKNOWN_TIME não sustenta viés atual. Preserve limitações e períodos dos motores, sem citar nomes de provedores.
 
-CALENDÁRIO · fonte: {calendar_source}
+CALENDÁRIO ECONÔMICO
 {calendar_context}
 
 MANCHETES RELEVANTES (contexto, não feed para reproduzir)
@@ -519,8 +526,14 @@ Português do Brasil, conciso e específico. Não omita uma classe só porque el
 
 def render_local_report(context, slot_label, date_str, news, calendar_lines, calendar_source):
     sections_by_key = {section["key"]: section for section in context.get("sections", [])}
+    report_quotes = [
+        quote
+        for section in context.get("sections", [])
+        for quote in section.get("selected", [])
+        if isinstance(quote, dict)
+    ]
     quote_coverage = (
-        f"{context.get('quote_fresh_count', 0)}/{context.get('quote_total_count', 0)} cotações frescas "
+        f"{context.get('quote_fresh_count', 0)}/{context.get('quote_total_count', 0)} ativos com variação comparável "
         f"({context.get('quote_coverage_pct', 0)}%)"
     )
     if context.get("score") is None or context.get("regime") == "Dados insuficientes":
@@ -543,11 +556,17 @@ def render_local_report(context, slot_label, date_str, news, calendar_lines, cal
         None,
     )
     if summary_page and summary_page.get("signals_usable"):
-        summary_signals = "; ".join(str(item) for item in (summary_page.get("signals") or [])[:4])
-        calendar_scenarios = "; ".join(str(item) for item in (summary_page.get("calendar_scenarios") or [])[:2])
+        summary_signals = "; ".join(
+            replace_market_report_asset_codes(item, report_quotes)
+            for item in (summary_page.get("signals") or [])[:4]
+        )
+        calendar_scenarios = "; ".join(
+            replace_market_report_asset_codes(item, report_quotes)
+            for item in (summary_page.get("calendar_scenarios") or [])[:2]
+        )
         thesis += (
             " Leitura integrada da página Resumo: "
-            + str(summary_page.get("summary") or "síntese indisponível")
+            + replace_market_report_asset_codes(summary_page.get("summary") or "síntese indisponível", report_quotes)
             + (f" Evidências: {summary_signals}." if summary_signals else "")
             + (f" Cenário pré e pós-evento: {calendar_scenarios}." if calendar_scenarios else "")
         )
@@ -564,7 +583,7 @@ def render_local_report(context, slot_label, date_str, news, calendar_lines, cal
             paragraph = f"{opening}. Evidência: {evidence}."
         elif prior:
             evidence = "; ".join(format_quote(item) for item in prior[:2])
-            paragraph = f"Sem cotações dentro do limite de frescor; não há confirmação intradiária. Referências anteriores: {evidence}."
+            paragraph = f"Sem observações atuais suficientes para confirmação intradiária. Referências anteriores: {evidence}."
         elif section.get("total"):
             paragraph = "A classe tem ativos cadastrados, mas nenhum timestamp válido para sustentar uma leitura atual."
         else:
@@ -576,13 +595,21 @@ def render_local_report(context, slot_label, date_str, news, calendar_lines, cal
                 continue
             if page.get("status") == "not_captured":
                 continue
-            age = _age_text(page.get("age_seconds")) if page.get("age_seconds") is not None else "idade desconhecida"
             summary = str(page.get("summary") or "Leitura sem resumo.")
             if page.get("status") == "stale":
-                page_notes.append(f"{page.get('page_label')} é somente referência anterior: {summary} (captura {age}; não confirma o momento atual).")
+                page_notes.append(
+                    f"{page.get('page_label')} é somente referência anterior: "
+                    f"{replace_market_report_asset_codes(summary, report_quotes)}."
+                )
             elif page.get("signals_usable"):
-                signals = "; ".join(str(item) for item in (page.get("signals") or [])[:2])
-                page_notes.append(f"{page.get('page_label')}: {summary}" + (f" Evidências do motor: {signals}." if signals else ""))
+                signals = "; ".join(
+                    replace_market_report_asset_codes(item, report_quotes)
+                    for item in (page.get("signals") or [])[:2]
+                )
+                page_notes.append(
+                    f"{page.get('page_label')}: {replace_market_report_asset_codes(summary, report_quotes)}"
+                    + (f" Evidências do motor: {signals}." if signals else "")
+                )
             elif page.get("status") == "unknown_time":
                 page_notes.append(f"{page.get('page_label')}: horário da captura desconhecido; sinais direcionais suprimidos.")
             elif page.get("source_status") == "insufficient":
@@ -594,8 +621,8 @@ def render_local_report(context, slot_label, date_str, news, calendar_lines, cal
         market_blocks.append(f"### {section['label']}\n{paragraph}")
 
     intermarket = _intermarket_narrative(sections_by_key)
-    confirmations = context.get("confirmations") or []
-    divergences = context.get("divergences") or []
+    confirmations = [replace_market_report_asset_codes(item, report_quotes) for item in context.get("confirmations") or []]
+    divergences = [replace_market_report_asset_codes(item, report_quotes) for item in context.get("divergences") or []]
     if confirmations:
         intermarket += " O motor macro registra como confirmações: " + "; ".join(confirmations[:3]) + "."
     if divergences:
@@ -613,7 +640,7 @@ Leitura {slot_label} · {date_str}. {thesis}
 {chr(10).join(market_blocks)}
 
 ### Catalisadores e agenda
-Fonte do calendário: {calendar_source}. Eventos e manchetes são contexto; só são tratados como reação observada quando há comparação de preço antes/depois.
+Eventos e manchetes são contexto; só são tratados como reação observada quando há comparação de preço antes/depois.
 {agenda}
 
 {news_text}
@@ -631,7 +658,7 @@ def _instrument_reading(section, quotes):
         for item in quotes[:3]:
             move = item.get("change")
             if move is not None:
-                movements.append(f"{item['symbol']} {move:+.2f}%")
+                movements.append(f"{market_report_asset_name(item)} {move:+.2f}%")
         if movements:
             return "Leitura por instrumento, sem somar exposições diferentes: " + ", ".join(movements)
         return "Há cotações frescas, mas sem variação comparável para interpretar"

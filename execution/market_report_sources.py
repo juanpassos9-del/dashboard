@@ -10,6 +10,121 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 
+_REPORT_ASSET_LABELS = {
+    "^GSPC": "índice S&P 500", "SPX": "índice S&P 500", "US500": "índice S&P 500",
+    "^IXIC": "índice Nasdaq Composite", "^NDX": "índice Nasdaq 100", "NDX": "índice Nasdaq 100", "US100": "índice Nasdaq 100",
+    "^DJI": "índice Dow Jones", "US30": "índice Dow Jones", "^RUT": "índice Russell 2000",
+    "^KS11": "índice KOSPI", "KS11": "índice KOSPI", "KOSPI": "índice KOSPI", "COSPI": "índice KOSPI",
+    "^N225": "índice Nikkei 225", "^GDAXI": "índice DAX", "^FTSE": "índice FTSE 100",
+    "^STOXX50E": "índice EURO STOXX 50", "^BVSP": "índice Ibovespa", "IBOV": "índice Ibovespa", "IBOVESPA": "índice Ibovespa",
+    "AAPL": "Apple", "MSFT": "Microsoft", "GOOGL": "Alphabet", "GOOG": "Alphabet",
+    "AMZN": "Amazon", "META": "Meta Platforms", "NVDA": "NVIDIA", "TSLA": "Tesla",
+    "AVGO": "Broadcom", "AMD": "AMD", "MU": "Micron", "ARM": "Arm Holdings", "MSTR": "Strategy",
+    "QQQ": "ETF Nasdaq 100", "SPY": "ETF S&P 500", "DIA": "ETF Dow Jones", "IWM": "ETF Russell 2000", "EWZ": "ETF Brasil",
+    "XLK": "ETF de tecnologia", "XLP": "ETF de bens de consumo essenciais", "XLE": "ETF de energia",
+    "BTC": "Bitcoin", "BTC-USD": "Bitcoin", "BTCUSDT": "Bitcoin",
+    "ETH": "Ethereum", "ETH-USD": "Ethereum", "ETHUSDT": "Ethereum",
+    "SOL": "Solana", "SOL-USD": "Solana", "SOLUSDT": "Solana",
+    "XRP": "XRP", "BNB": "BNB", "LINK": "Chainlink", "NEAR": "NEAR Protocol", "ONDO": "Ondo",
+    "GC=F": "Ouro", "GOLD": "Ouro", "BZ=F": "Petróleo Brent", "BRENT": "Petróleo Brent",
+    "CL=F": "Petróleo WTI", "WTI": "Petróleo WTI", "SI=F": "Prata", "SILVER": "Prata",
+    "DX-Y.NYB": "índice do dólar americano", "DXY": "índice do dólar americano",
+    "^VIX": "índice de volatilidade VIX", "VIX": "índice de volatilidade VIX",
+    "^VXN": "volatilidade implícita do Nasdaq", "VXN": "volatilidade implícita do Nasdaq",
+    "^GVZ": "volatilidade implícita do ouro", "GVZ": "volatilidade implícita do ouro",
+    "^OVX": "volatilidade implícita do petróleo", "OVX": "volatilidade implícita do petróleo",
+    "^VXEWZ": "volatilidade implícita do mercado brasileiro", "DVOL": "volatilidade implícita do Bitcoin",
+    "US02Y": "Treasury de 2 anos", "US05Y": "Treasury de 5 anos",
+    "US10Y": "Treasury de 10 anos", "US30Y": "Treasury de 30 anos",
+    "EURUSD=X": "euro/dólar americano", "EURUSD": "euro/dólar americano",
+    "USDJPY=X": "dólar/iene japonês", "USDJPY": "dólar/iene japonês",
+    "AUDJPY=X": "dólar australiano/iene japonês", "AUDJPY": "dólar australiano/iene japonês",
+    "BRL=X": "dólar/real brasileiro", "USDBRL": "dólar/real brasileiro", "USDTBRL": "USDT/real brasileiro",
+    "BRLUSD": "real brasileiro/dólar americano",
+    "PETR4": "Petrobras", "PETR4.SA": "Petrobras", "PBR": "Petrobras",
+    "VALE3": "Vale", "VALE3.SA": "Vale", "VALE": "Vale",
+    "ITUB4": "Itaú Unibanco", "ITUB4.SA": "Itaú Unibanco", "BBAS3": "Banco do Brasil", "BBAS3.SA": "Banco do Brasil",
+    "BOVA11": "ETF Ibovespa", "WEGE3": "WEG", "ABEV3": "Ambev",
+}
+
+
+def market_report_asset_name(item: Any) -> str:
+    """Return a reader-facing asset name without exposing its instrument code."""
+    quote = item if isinstance(item, dict) else {"name": item}
+    candidates = [quote.get(key) for key in ("symbol", "ticker", "display_symbol", "underlying")]
+    symbol = next((str(value).strip().upper() for value in candidates if value), "")
+    normalized_symbol = symbol.removesuffix(".SA")
+    mapped = _REPORT_ASSET_LABELS.get(symbol) or _REPORT_ASSET_LABELS.get(normalized_symbol)
+    if not mapped:
+        di_match = re.fullmatch(r"DI1[A-Z](\d{2})", symbol)
+        if di_match:
+            mapped = f"DI futuro com vencimento em 20{di_match.group(1)}"
+
+    name = str(quote.get("name") or quote.get("display_name") or "").strip()
+    for candidate in candidates:
+        if candidate:
+            code = re.escape(str(candidate).strip())
+            name = re.sub(rf"(?<![A-Za-z0-9]){code}(?![A-Za-z0-9])", "", name, flags=re.IGNORECASE)
+    name = re.sub(r"\b(?:NASDAQ|NYSE|NYSEARCA|B3|BINANCE|BINANCEUS|OKX|BINGX|DERIBIT)\s*[:/]\s*", "", name, flags=re.IGNORECASE)
+    name = re.sub(r"\b(?:NASDAQ|NYSE|NYSEARCA|BINANCE|BINANCEUS|OKX|BINGX|DERIBIT)\b", "", name, flags=re.IGNORECASE)
+    name = re.sub(r"\s*\((?:[A-Z][A-Z0-9]{0,7}\s*:\s*)?[A-Z0-9^][A-Z0-9^.=/-]{1,18}\)", "", name)
+    name = " ".join(name.split()).strip(" ·|–—-:[]()")
+    if name and not re.fullmatch(r"\^?[A-Z0-9]{1,8}(?:[.=/-][A-Z0-9]{1,8})?", name):
+        return mapped or name
+    if mapped:
+        return mapped
+    quote_class = str(quote.get("quote_class") or "").lower()
+    generic = {
+        "equity": "ação sem nome cadastrado", "crypto": "criptoativo sem nome cadastrado",
+        "commodity": "commodity sem nome cadastrado", "treasury": "Treasury sem prazo identificado",
+        "di": "contrato DI sem vencimento identificado", "fx": "par cambial sem nome cadastrado",
+        "volatility": "indicador de volatilidade sem nome cadastrado",
+    }
+    return generic.get(quote_class, "ativo sem nome cadastrado")
+
+
+def replace_market_report_asset_codes(text: Any, items: Any = None) -> str:
+    """Replace known instrument codes in reader-facing report prose with asset names."""
+    result = str(text or "")
+    aliases = dict(_REPORT_ASSET_LABELS)
+    quote_names = []
+    for item in items if isinstance(items, (list, tuple)) else []:
+        if not isinstance(item, dict):
+            continue
+        label = market_report_asset_name(item)
+        name = str(item.get("name") or item.get("display_name") or "").strip()
+        if name and name.casefold() != label.casefold():
+            quote_names.append((name, label))
+        for key in ("symbol", "ticker", "display_symbol", "underlying"):
+            code = str(item.get(key) or "").strip()
+            if len(code) > 2:
+                aliases[code.upper()] = label
+    for name, label in sorted(quote_names, key=lambda pair: len(pair[0]), reverse=True):
+        result = re.sub(re.escape(name), label, result, flags=re.IGNORECASE)
+    codes = sorted(aliases, key=len, reverse=True)
+    code_pattern = re.compile(
+        rf"(?<![A-Za-z0-9])(?:{'|'.join(re.escape(code) for code in codes)})(?![A-Za-z0-9])",
+    )
+
+    def display_code(match: re.Match[str]) -> str:
+        code = match.group(0)
+        label = aliases.get(code.upper())
+        if not label:
+            return code
+        existing_prefix = label.rsplit(" ", 1)[0] if label.endswith(code.upper()) else ""
+        if existing_prefix and result[:match.start()].casefold().endswith(existing_prefix.casefold() + " "):
+            return code
+        return label
+
+    result = code_pattern.sub(display_code, result)
+    for label in set(aliases.values()):
+        result = re.sub(rf"({re.escape(label)})\s*\(\s*{re.escape(label)}\s*\)", r"\1", result, flags=re.IGNORECASE)
+        if label.startswith("índice "):
+            short_name = label.removeprefix("índice ")
+            result = re.sub(rf"\b{re.escape(short_name)}\s*\(\s*{re.escape(label)}\s*\)", label, result, flags=re.IGNORECASE)
+    return result
+
+
 def _text(value: Any, limit: int = 420) -> str:
     if value is None:
         return ""
