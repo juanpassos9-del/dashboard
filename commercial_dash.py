@@ -11832,6 +11832,49 @@ def _fetch_terminal_b3_report_cached():
     return download_terminal_b3_history()
 
 
+@st.cache_data(ttl=1200, show_spinner=False)
+def _fetch_terminal_us_report_cached():
+    from execution.terminal_us import download_terminal_us_history
+
+    return download_terminal_us_history()
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def _fetch_terminal_us_fundamentals_cached(user_agent: str):
+    from execution.terminal_us import fetch_terminal_us_fundamentals
+
+    return fetch_terminal_us_fundamentals(user_agent)
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def _fetch_terminal_us_company_price_history_cached(symbol: str):
+    from execution.terminal_us import download_us_company_price_history
+
+    return download_us_company_price_history(symbol)
+
+
+@st.fragment(run_every=5)
+def _render_terminal_us_live_quotes():
+    from execution.summary_tech_quotes import resolve_summary_tech_quotes
+
+    try:
+        quotes = resolve_summary_tech_quotes(get_cryptodash_realtime_hub().latest_quotes())
+    except Exception:
+        quotes = {}
+    if not quotes:
+        st.caption("Aguardando ticks Hyperliquid frescos para as oito ações cobertas; o histórico diário continua disponível abaixo.")
+        return
+    cards = st.columns(min(4, len(quotes)))
+    for index, (symbol, quote) in enumerate(quotes.items()):
+        change = quote.get("change_24h")
+        cards[index % len(cards)].metric(
+            symbol,
+            f"${quote['price']:,.2f}",
+            f"{change:+.2f}% · 24h" if isinstance(change, (int, float)) else None,
+        )
+    st.caption("Hyperliquid WebSocket · perpétuos sintéticos referenciados às ações; não são ações à vista nem substituem fechamento oficial.")
+
+
 @st.cache_data(ttl=300, show_spinner=False)
 def _fetch_resumo_b3_quotes():
     """Small daily Yahoo basket for the landing page; never presented as live."""
@@ -16241,6 +16284,288 @@ def _watchlist_chart_html(item: dict, uid: str) -> str:
     }})();
     </script>
     """
+
+
+def pagina_terminal_us():
+    from execution.terminal_us import (
+        ASSET_UNIVERSE as US_ASSET_UNIVERSE,
+        build_asset_strength_figure as build_us_asset_strength_figure,
+        build_sector_rotation_figure as build_us_sector_rotation_figure,
+        build_us_dcf_screen,
+        build_us_fundamental_screen,
+        build_us_graham_screen,
+    )
+    from execution.summary_tech_quotes import summary_tech_subscriptions
+
+    st.title("Terminal EUA")
+    st.caption("Ações americanas · rotação setorial, força relativa e fundamentos oficiais. Cotações diárias e ticks sintéticos são identificados separadamente.")
+    try:
+        get_cryptodash_realtime_hub().configure_group("terminal_us_live_stocks", summary_tech_subscriptions())
+    except Exception as exc:
+        st.caption(f"WebSocket de ações indisponível nesta sessão ({type(exc).__name__}); histórico e fundamentos permanecem independentes.")
+
+    refresh_col, source_col = st.columns([1, 3])
+    with refresh_col:
+        refresh = st.button("Carregar / atualizar", type="primary", width="stretch", key="terminal_us_refresh")
+    with source_col:
+        st.caption("Yahoo Finance · barras diárias ajustadas · janela móvel de 4 meses · referência SPY. Não representa feed intradiário.")
+    if refresh:
+        _fetch_terminal_us_report_cached.clear()
+    report = st.session_state.get("terminal_us_report")
+    if refresh or report is None:
+        with st.spinner("Carregando histórico diário das ações americanas..."):
+            try:
+                report = _fetch_terminal_us_report_cached()
+                st.session_state["terminal_us_report"] = report
+            except Exception as exc:
+                report = None
+                st.warning(f"Histórico diário indisponível nesta tentativa ({type(exc).__name__}).")
+
+    st.markdown("### Ações com ticks WebSocket")
+    _render_terminal_us_live_quotes()
+
+    report = report or {"rows": [], "sectors": [], "coverage": {"available": 0, "universe": len(US_ASSET_UNIVERSE)}, "market_breadth": {}}
+    coverage = report.get("coverage") or {}
+    breadth = report.get("market_breadth") or {}
+    kpis = st.columns(4)
+    kpis[0].metric("Cobertura diária", f"{coverage.get('available', 0)}/{coverage.get('universe', len(US_ASSET_UNIVERSE))}")
+    kpis[1].metric("Ações positivas · 5 pregões", f"{breadth['weekly']:.0f}%" if breadth.get("weekly") is not None else "—")
+    kpis[2].metric("Ações positivas · 21 pregões", f"{breadth['monthly']:.0f}%" if breadth.get("monthly") is not None else "—")
+    benchmark = report.get("benchmark") or {}
+    kpis[3].metric("SPY · 5 pregões", f"{benchmark['weekly']:+.2f}%" if benchmark.get("weekly") is not None else "—")
+    st.caption(f"Sessão diária mais recente: {report.get('latest_session') or 'indisponível'} · histórico recebido {report.get('updated_at') or 'sem registro'}.")
+    render_live_market_context("Fatores globais · contexto de mercado", (
+        ("S&P 500", ("^GSPC", "SPY", "SPX"), "price"),
+        ("DXY", ("DX-Y.NYB", "DXY"), "price"),
+        ("VIX", ("^VIX", "VIX"), "price"),
+        ("Treasury 10Y", ("^TNX", "US10Y", "US 10Y (Yield)"), "yield"),
+        ("Ouro", ("GC=F", "GOLD"), "price"),
+        ("Petróleo Brent", ("BZ=F", "BRENT"), "price"),
+    ))
+    st.caption("Fatores globais são contexto e podem ter fonte/horário diferentes das barras diárias das ações; não implicam causalidade.")
+    if report.get("errors"):
+        st.warning("A consulta diária teve falhas parciais; ativos sem barras foram excluídos dos cálculos.")
+    if report.get("missing_assets"):
+        st.caption("Sem barras nesta consulta: " + ", ".join(report["missing_assets"]))
+
+    st.markdown("### Leitura do mercado")
+    sectors = report.get("sectors") or []
+    if not report.get("rows"):
+        st.info("Carregue o histórico diário para iniciar a análise de amplitude e rotação. Os fundamentos SEC podem ser consultados separadamente abaixo.")
+    elif breadth.get("weekly") is None:
+        st.write("A cesta recebeu preços, mas ainda não tem cinco pregões comparáveis para medir a amplitude semanal.")
+    else:
+        breadth_value = breadth["weekly"]
+        if breadth_value >= 65:
+            breadth_text = "a alta tem participação ampla na cesta acompanhada"
+        elif breadth_value <= 35:
+            breadth_text = "a queda predomina na cesta acompanhada"
+        else:
+            breadth_text = "a participação está dividida, sem maioria clara"
+        leaders = [row for row in sectors if row.get("weekly") is not None]
+        leader = leaders[0] if leaders else None
+        laggard = leaders[-1] if leaders else None
+        sentence = f"Em cinco pregões, {breadth_value:.0f}% das ações cobertas estão positivas: {breadth_text}."
+        if leader:
+            sentence += f" {leader['sector']} lidera o retorno setorial médio ({leader['weekly']:+.2f}%)."
+        if laggard and laggard is not leader:
+            sentence += f" {laggard['sector']} fica na outra ponta ({laggard['weekly']:+.2f}%)."
+        st.write(sentence)
+        st.caption("Leitura descritiva de preços diários; não estabelece causalidade nem sinal operacional.")
+
+    chart_cols = st.columns(2)
+    with chart_cols[0]:
+        st.markdown("### Rotação setorial")
+        rotation_view = st.radio("Visualização", ["Mapa 2D", "Mapa 3D"], horizontal=True, key="terminal_us_rotation_view")
+        rotation_mode = "3d" if rotation_view == "Mapa 3D" else "2d"
+        rotation_figure = build_us_sector_rotation_figure(sectors, rotation_mode)
+        if rotation_figure.data:
+            st.plotly_chart(rotation_figure, width="stretch", config={"displaylogo": False, "responsive": True}, key=f"terminal_us_rotation_{rotation_mode}")
+        else:
+            st.info("Ainda não há força relativa suficiente para posicionar os setores.")
+        st.caption("Eixos: desempenho relativo ao SPY em 21 e 5 pregões; altura no 3D: proporção de ações positivas em cinco pregões.")
+    with chart_cols[1]:
+        st.markdown("### Força relativa por ação")
+        asset_figure = build_us_asset_strength_figure(report.get("rows") or [])
+        if asset_figure.data and len(asset_figure.data[0].x):
+            st.plotly_chart(asset_figure, width="stretch", config={"displaylogo": False, "responsive": True}, key="terminal_us_asset_strength")
+        else:
+            st.info("Ainda não há janelas de cinco e 21 pregões completas para comparar as ações.")
+        st.caption("Cada ponto é uma ação; eixos mostram excesso de retorno frente ao SPY, e a cor resume a relação do preço com as médias de 20/50 pregões.")
+
+    if sectors:
+        st.markdown("### Rotação e amplitude por setor")
+        sector_table = [{
+            "Setor": row["sector"], "Empresas cobertas": row["assets"],
+            "Retorno · 5 pregões": f"{row['weekly']:+.2f}%" if row.get("weekly") is not None else "—",
+            "Retorno · 21 pregões": f"{row['monthly']:+.2f}%" if row.get("monthly") is not None else "—",
+            "vs SPY · 5 pregões": f"{row['weekly_relative']:+.2f} p.p." if row.get("weekly_relative") is not None else "—",
+            "Ações positivas · 5 pregões": f"{row['weekly_breadth']:.0f}%" if row.get("weekly_breadth") is not None else "—",
+            "Regime": row["regime"],
+        } for row in sectors]
+        st.dataframe(pd.DataFrame(sector_table), hide_index=True, width="stretch")
+    if report.get("rows"):
+        with st.expander("Cesta acompanhada · preços e tendências", expanded=False):
+            asset_table = [{
+                "Ativo": row["symbol"], "Empresa": row["name"], "Setor": row["sector"],
+                "Último fechamento · USD": f"${row['price']:,.2f}", "Sessão": row["date"],
+                "1 pregão": f"{row['return_1d']:+.2f}%" if row.get("return_1d") is not None else "—",
+                "5 pregões": f"{row['return_5d']:+.2f}%" if row.get("return_5d") is not None else "—",
+                "21 pregões": f"{row['return_21d']:+.2f}%" if row.get("return_21d") is not None else "—",
+                "vs SPY · 21 pregões": f"{row['relative_21d']:+.2f} p.p." if row.get("relative_21d") is not None else "—",
+                "Tendência 20/50": row["trend"],
+            } for row in report["rows"]]
+            st.dataframe(pd.DataFrame(asset_table), hide_index=True, width="stretch")
+
+    st.markdown("### Fundamentos e valuation")
+    st.caption("Coleta sob demanda de demonstrações anuais públicas da SEC. A atualização fundamentalista não roda ao abrir a página.")
+    sec_col, sec_status_col = st.columns([1, 3])
+    with sec_col:
+        load_sec = st.button("Atualizar dados SEC", type="primary", width="stretch", key="terminal_us_sec_refresh")
+    user_agent = _get_secret_value("SEC_USER_AGENT")
+    with sec_status_col:
+        if not user_agent:
+            st.caption("Configure `SEC_USER_AGENT` nos Secrets do Streamlit com nome do aplicativo e e-mail válido para habilitar a coleta oficial.")
+        else:
+            st.caption("SEC EDGAR · CompanyFacts · anual. Cotações de comparação vêm dos fechamentos diários da cesta acima.")
+    if load_sec:
+        if not user_agent:
+            st.session_state["terminal_us_sec_error"] = "SEC_USER_AGENT não configurado"
+        else:
+            _fetch_terminal_us_fundamentals_cached.clear()
+            with st.spinner("Consultando demonstrações anuais oficiais da SEC..."):
+                try:
+                    st.session_state["terminal_us_sec_data"] = _fetch_terminal_us_fundamentals_cached(user_agent)
+                    st.session_state.pop("terminal_us_sec_error", None)
+                except Exception as exc:
+                    st.session_state["terminal_us_sec_error"] = type(exc).__name__
+    if st.session_state.get("terminal_us_sec_error"):
+        st.warning(f"Fundamentos SEC indisponíveis: {st.session_state['terminal_us_sec_error']}.")
+    sec_data = st.session_state.get("terminal_us_sec_data")
+    if sec_data:
+        fundamental = build_us_fundamental_screen(sec_data)
+        graham = build_us_graham_screen(sec_data, report.get("rows") or [])
+        fundamental_tab, graham_tab, dcf_tab = st.tabs(["DRE e qualidade", "Graham", "DCF"])
+        with fundamental_tab:
+            rows = fundamental.get("rows") or []
+            metric_cols = st.columns(3)
+            metric_cols[0].metric("Empresas com dados", f"{fundamental['coverage']['available']}/{fundamental['coverage']['universe']}")
+            metric_cols[1].metric("Com score comparável", fundamental["coverage"]["scored"])
+            leaders = [row for row in rows if row.get("score") is not None]
+            metric_cols[2].metric("Maior score relativo", leaders[0]["symbol"] if leaders else "—")
+            if rows:
+                st.dataframe(pd.DataFrame([{
+                    "Ativo": row["symbol"], "Empresa": row["name"], "Setor": row["sector"],
+                    "Leitura": row["classification"], "Score relativo · 0–100": round(row["score"], 1) if row.get("score") is not None else "—",
+                    "Lucro · USD bi": round(row["net_income"] / 1e9, 2) if row.get("net_income") is not None else "—",
+                    "Margem líquida": f"{row['net_margin']:+.1f}%" if row.get("net_margin") is not None else "—",
+                    "Lucro a/a": f"{row['income_growth_yoy']:+.1f}%" if row.get("income_growth_yoy") is not None else "—",
+                    "Receita a/a": f"{row['revenue_growth_yoy']:+.1f}%" if row.get("revenue_growth_yoy") is not None else "—",
+                    "Exercício": row.get("latest_period") or "—", "Comparação": row["comparison_basis"],
+                } for row in rows]), hide_index=True, width="stretch")
+            eligible_companies = [
+                company for company in (sec_data.get("companies") or [])
+                if (company.get("annual_history") or {}).get("net_income")
+                and (company.get("annual_history") or {}).get("revenue")
+            ]
+            if eligible_companies:
+                profit_cols = st.columns([2, 1])
+                selected_profit_company = profit_cols[0].selectbox(
+                    "Empresa para lucro líquido x cotação",
+                    eligible_companies,
+                    format_func=lambda company: f"{company['symbol']} · {company['name']}",
+                    key="terminal_us_profit_price_company",
+                )
+                load_profit_chart = profit_cols[1].button(
+                    "Carregar histórico", width="stretch", key="terminal_us_profit_price_load",
+                )
+                if load_profit_chart:
+                    with st.spinner(f"Alinhando demonstrações SEC e histórico de {selected_profit_company['symbol']}..."):
+                        try:
+                            from execution.terminal_us import build_us_profit_price_series
+
+                            price_history = _fetch_terminal_us_company_price_history_cached(selected_profit_company["symbol"])
+                            series = build_us_profit_price_series(selected_profit_company, price_history)
+                            st.session_state["terminal_us_profit_price"] = {
+                                "symbol": selected_profit_company["symbol"], "rows": series,
+                            }
+                        except Exception as exc:
+                            st.session_state["terminal_us_profit_price"] = {
+                                "symbol": selected_profit_company["symbol"], "error": type(exc).__name__,
+                            }
+                profit_state = st.session_state.get("terminal_us_profit_price") or {}
+                if profit_state.get("symbol") == selected_profit_company["symbol"]:
+                    if profit_state.get("error"):
+                        st.info(f"Histórico de lucro e cotação indisponível nesta consulta ({profit_state['error']}).")
+                    elif profit_state.get("rows"):
+                        from plotly.subplots import make_subplots
+                        import plotly.graph_objects as go
+
+                        profit_rows = profit_state["rows"]
+                        fig = make_subplots(specs=[[{"secondary_y": True}]])
+                        fig.add_trace(go.Scatter(
+                            x=[row["period_label"] for row in profit_rows],
+                            y=[row["net_income"] / 1e9 for row in profit_rows],
+                            mode="lines+markers", name="Lucro líquido · USD bi",
+                            line={"color": "#39c99b", "width": 3},
+                            customdata=[[row["period_end"], row["net_margin"]] for row in profit_rows],
+                            hovertemplate="Exercício %{x}<br>Lucro: USD %{y:.2f} bi<br>Fim fiscal: %{customdata[0]}<br>Margem: %{customdata[1]:.1f}%<extra></extra>",
+                        ), secondary_y=False)
+                        priced = [row for row in profit_rows if row.get("price") is not None]
+                        fig.add_trace(go.Scatter(
+                            x=[row["period_label"] for row in priced], y=[row["price"] for row in priced],
+                            mode="lines+markers", name="Fechamento ajustado · USD",
+                            line={"color": "#55b9f2", "width": 2},
+                            customdata=[[row["price_date"], row["period_end"]] for row in priced],
+                            hovertemplate="Exercício %{x}<br>Fechamento: USD %{y:.2f}<br>Pregão alinhado: %{customdata[0]}<br>Fim fiscal: %{customdata[1]}<extra></extra>",
+                        ), secondary_y=True)
+                        fig.update_layout(
+                            title=f"Lucro líquido x cotação · {selected_profit_company['symbol']}",
+                            template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="#0B1220",
+                            height=420, hovermode="x unified", legend={"orientation": "h", "y": 1.12},
+                        )
+                        fig.update_yaxes(title_text="Lucro líquido · USD bi", secondary_y=False)
+                        fig.update_yaxes(title_text="Fechamento ajustado · USD", secondary_y=True)
+                        st.plotly_chart(fig, width="stretch", config={"displaylogo": False, "responsive": True}, key="terminal_us_profit_price_chart")
+                        st.caption("Cada resultado anual é alinhado ao último pregão em ou antes do encerramento fiscal; isso evita usar preço posterior ao período reportado.")
+                    else:
+                        st.info("Ainda não há pontos suficientes para exibir a série anual.")
+            st.caption("Screening anual determinístico por margem líquida, crescimento de lucro e receita, com comparação setorial quando há pelo menos três pares. É relativo à cesta coberta; não é recomendação nem substitui leitura de dívida, risco e setor.")
+        with graham_tab:
+            rows = graham.get("rows") or []
+            st.metric("Referência calculável", f"{graham['coverage']}/{graham['universe']}")
+            if rows:
+                st.dataframe(pd.DataFrame([{
+                    "Ativo": row["symbol"], "Empresa": row["name"], "Setor": row["sector"], "Leitura": row["status"],
+                    "Preço · USD": f"${row['price']:,.2f}" if row.get("price") is not None else "—",
+                    "Graham · USD": f"${row['graham_price']:,.2f}" if row.get("graham_price") is not None else "—",
+                    "Diferença": f"{row['margin_pct']:+.1f}%" if row.get("margin_pct") is not None else "—",
+                    "LPA": f"${row['eps']:.2f}" if row.get("eps") is not None else "—",
+                    "VPA": f"${row['bvps']:.2f}" if row.get("bvps") is not None else "—",
+                    "Período": row.get("period_end") or "—",
+                } for row in rows]), hide_index=True, width="stretch")
+            st.caption("Graham usa √(22,5 × LPA × VPA); a referência combina fatos anuais SEC e último fechamento diário disponível. O modelo simplificado é inadequado para várias empresas de crescimento, financeiras e negócios com patrimônio contábil pouco representativo.")
+        with dcf_tab:
+            dcf_controls = st.columns(3)
+            wacc_pct = dcf_controls[0].slider("WACC (%)", 5.0, 20.0, 9.0, 0.5, key="terminal_us_dcf_wacc")
+            fcf_growth_pct = dcf_controls[1].slider("Crescimento do FCF (%)", -5.0, 20.0, 5.0, 0.5, key="terminal_us_dcf_growth")
+            terminal_growth_pct = dcf_controls[2].slider("Crescimento terminal (%)", 0.0, 5.0, 2.5, 0.25, key="terminal_us_dcf_terminal")
+            try:
+                dcf = build_us_dcf_screen(sec_data, report.get("rows") or [], wacc_pct=wacc_pct, fcf_growth_pct=fcf_growth_pct, terminal_growth_pct=terminal_growth_pct)
+                dcf_rows = dcf.get("rows") or []
+                st.metric("Cenários calculáveis", f"{dcf['coverage']}/{dcf['universe']}")
+                st.dataframe(pd.DataFrame([{
+                    "Ativo": row["symbol"], "Empresa": row["name"], "Preço · USD": f"${row['price']:,.2f}" if row.get("price") is not None else "—",
+                    "DCF · USD/ação": f"${row['dcf_price']:,.2f}" if row.get("dcf_price") is not None else "—",
+                    "Diferença do cenário": f"{row['upside_pct']:+.1f}%" if row.get("upside_pct") is not None else "—",
+                    "FCF base · USD bi": round(row["fcf"] / 1e9, 2) if row.get("fcf") is not None else "—",
+                    "Exercício": row.get("period_end") or "—", "Status": row["status"],
+                } for row in dcf_rows]), hide_index=True, width="stretch")
+                st.caption("DCF exploratório de 5 anos: FCF = fluxo operacional − CAPEX, projetado pela taxa escolhida e descontado pelo WACC; valor terminal usa crescimento constante. Instituições financeiras são excluídas porque esse proxy de FCF não é apropriado para seu modelo de balanço. Sem cobertura comum para caixa, dívida, FCF, ações e fechamento não há preço calculado. Não é preço-alvo validado.")
+            except ValueError as exc:
+                st.warning(str(exc))
+        if fundamental.get("errors"):
+            st.warning(f"A SEC não retornou dados para {len(fundamental['errors'])} empresa(s); veja a cobertura individual antes de comparar.")
 
 
 def pagina_watchlist():
@@ -20790,7 +21115,7 @@ with st.sidebar:
         _clear_auth_session()
         _auth_rerun()
     st.markdown("### 🧭 Navegação")
-    all_pages = ["📊 Resumo", "📉 Terminal de Trading", "🇧🇷 Terminal B3", "Gama", "🌎 Terminal Global", "FX COMMAND CENTER", "MONITOR MACRO", "🛢️ Petróleo", "🇧🇷 MONITOR BR", "RENDAFIXABR", "Crypto Terminal", "CRIPTODASH", "📺 Terminal Bloomberg", "📰 Market Report", "Market Moving", "WATCHLIST", "WATCHLIST QUANT", "Volatilidade", "Posicionamento Institucional", "📊 Gráficos Avançados", "⚖️ Painel de Correlação", "🛡️ Gestão de Risco", "⚙️ Painel de Controle"]
+    all_pages = ["📊 Resumo", "📉 Terminal de Trading", "🇧🇷 Terminal B3", "🇺🇸 Terminal EUA", "Gama", "🌎 Terminal Global", "FX COMMAND CENTER", "MONITOR MACRO", "🛢️ Petróleo", "🇧🇷 MONITOR BR", "RENDAFIXABR", "Crypto Terminal", "CRIPTODASH", "📺 Terminal Bloomberg", "📰 Market Report", "Market Moving", "WATCHLIST", "WATCHLIST QUANT", "Volatilidade", "Posicionamento Institucional", "📊 Gráficos Avançados", "⚖️ Painel de Correlação", "🛡️ Gestão de Risco", "⚙️ Painel de Controle"]
     allowed_pages = pages_for_user(_auth_user_email(auth_user), all_pages)
     default_page = "📊 Resumo" if "📊 Resumo" in allowed_pages else "🌎 Terminal Global" if "🌎 Terminal Global" in allowed_pages else allowed_pages[0]
     nav_key = "main_page_navigation"
@@ -20800,7 +21125,7 @@ with st.sidebar:
     navigation_groups = {
         "INÍCIO": ["📊 Resumo"],
         "TERMINAIS": [
-            "🌎 Terminal Global", "🇧🇷 Terminal B3", "📉 Terminal de Trading",
+            "🌎 Terminal Global", "🇧🇷 Terminal B3", "🇺🇸 Terminal EUA", "📉 Terminal de Trading",
             "FX COMMAND CENTER", "Crypto Terminal", "CRIPTODASH", "📺 Terminal Bloomberg",
         ],
         "MACRO": [
@@ -20887,6 +21212,8 @@ elif page == "📉 Terminal de Trading":
     pagina_terminal()
 elif page == "🇧🇷 Terminal B3":
     pagina_terminal_b3()
+elif page == "🇺🇸 Terminal EUA":
+    pagina_terminal_us()
 elif page == "Gama":
     pagina_gama()
 elif page == "🌎 Terminal Global":

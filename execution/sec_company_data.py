@@ -22,6 +22,31 @@ SEC_COMPANIES: tuple[dict[str, str], ...] = (
     {"symbol": "META", "name": "Meta Platforms", "cik": "0001326801"},
     {"symbol": "TSLA", "name": "Tesla", "cik": "0001318605"},
 )
+SEC_TERMINAL_US_COMPANIES: tuple[dict[str, str], ...] = (
+    *SEC_COMPANIES,
+    {"symbol": "AVGO", "name": "Broadcom", "cik": "0001730168"},
+    {"symbol": "JPM", "name": "JPMorgan Chase", "cik": "0000019617"},
+    {"symbol": "BAC", "name": "Bank of America", "cik": "0000070858"},
+    {"symbol": "GS", "name": "Goldman Sachs", "cik": "0000886982"},
+    {"symbol": "XOM", "name": "Exxon Mobil", "cik": "0000034088"},
+    {"symbol": "CVX", "name": "Chevron", "cik": "0000093410"},
+    {"symbol": "LLY", "name": "Eli Lilly", "cik": "0000059478"},
+    {"symbol": "JNJ", "name": "Johnson & Johnson", "cik": "0000200406"},
+    {"symbol": "UNH", "name": "UnitedHealth Group", "cik": "0000731766"},
+    {"symbol": "WMT", "name": "Walmart", "cik": "0000104169"},
+    {"symbol": "COST", "name": "Costco", "cik": "0000909832"},
+    {"symbol": "HD", "name": "Home Depot", "cik": "0000354950"},
+    {"symbol": "CAT", "name": "Caterpillar", "cik": "0000018230"},
+    {"symbol": "GE", "name": "GE Aerospace", "cik": "0000040545"},
+    {"symbol": "AMD", "name": "AMD", "cik": "0000002488"},
+    {"symbol": "ORCL", "name": "Oracle", "cik": "0001341439"},
+    {"symbol": "CRM", "name": "Salesforce", "cik": "0001108524"},
+    {"symbol": "NFLX", "name": "Netflix", "cik": "0001065280"},
+    {"symbol": "KO", "name": "Coca-Cola", "cik": "0000021344"},
+    {"symbol": "PG", "name": "Procter & Gamble", "cik": "0000080428"},
+    {"symbol": "PFE", "name": "Pfizer", "cik": "0000078003"},
+    {"symbol": "IBM", "name": "IBM", "cik": "0000051143"},
+)
 SEC_FACTS: dict[str, tuple[str, ...]] = {
     "revenue": (
         "RevenueFromContractWithCustomerExcludingAssessedTax",
@@ -31,6 +56,21 @@ SEC_FACTS: dict[str, tuple[str, ...]] = {
     "net_income": ("NetIncomeLoss", "ProfitLoss"),
     "operating_cash_flow": ("NetCashProvidedByUsedInOperatingActivities",),
     "assets": ("Assets",),
+    "eps": ("EarningsPerShareDiluted", "EarningsPerShareBasic"),
+    "equity": ("StockholdersEquity", "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"),
+    "shares": ("WeightedAverageNumberOfDilutedSharesOutstanding", "EntityCommonStockSharesOutstanding"),
+    "capex": ("PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets"),
+    "cash": ("CashAndCashEquivalentsAtCarryingValue", "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"),
+    "current_debt": ("LongTermDebtCurrent", "LongTermDebtAndFinanceLeaseObligationsCurrent"),
+    "long_term_debt": ("LongTermDebtNoncurrent", "LongTermDebtAndFinanceLeaseObligationsNoncurrent"),
+}
+SEC_FACT_UNITS = {"eps": ("USD / shares", "USD/shares"), "shares": ("shares",)}
+SEC_INSTANT_FACTS = {
+    "Assets", "StockholdersEquity", "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+    "EntityCommonStockSharesOutstanding", "CashAndCashEquivalentsAtCarryingValue",
+    "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents", "LongTermDebtCurrent",
+    "LongTermDebtAndFinanceLeaseObligationsCurrent", "LongTermDebtNoncurrent",
+    "LongTermDebtAndFinanceLeaseObligationsNoncurrent",
 }
 SEC_FORMS = {"10-K", "10-K/A", "10-Q", "10-Q/A", "8-K", "8-K/A"}
 _CONTACT_EMAIL = re.compile(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", re.IGNORECASE)
@@ -51,14 +91,20 @@ def _finite_number(value: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
-def _annual_facts(companyfacts: dict[str, Any], fact_names: tuple[str, ...]) -> list[dict[str, Any]]:
+def _annual_facts(
+    companyfacts: dict[str, Any],
+    fact_names: tuple[str, ...],
+    *,
+    units_to_try: tuple[str, ...] = ("USD",),
+) -> list[dict[str, Any]]:
     taxonomy = (companyfacts.get("facts") or {}).get("us-gaap") or {}
     for fact_name in fact_names:
         fact = taxonomy.get(fact_name)
         if not isinstance(fact, dict):
             continue
         units = fact.get("units") or {}
-        entries = units.get("USD") or []
+        selected_unit = next((unit for unit in units_to_try if units.get(unit)), None)
+        entries = units.get(selected_unit) if selected_unit else []
         rows = []
         for entry in entries:
             if entry.get("form") not in {"10-K", "10-K/A", "10-KT"} or entry.get("fp") != "FY":
@@ -67,13 +113,14 @@ def _annual_facts(companyfacts: dict[str, Any], fact_names: tuple[str, ...]) -> 
             if value is None or not entry.get("end"):
                 continue
             start = entry.get("start")
-            if fact_name != "Assets" and not start:
+            if fact_name not in SEC_INSTANT_FACTS and not start:
                 continue
             rows.append({
                 "period_end": str(entry["end"]),
                 "filed": str(entry.get("filed") or ""),
                 "fy": _finite_number(entry.get("fy")),
                 "value": value,
+                "unit": selected_unit,
                 "start": str(start) if start else None,
                 "tag": fact_name,
             })
@@ -86,7 +133,7 @@ def _annual_facts(companyfacts: dict[str, Any], fact_names: tuple[str, ...]) -> 
 def _metric_snapshot(companyfacts: dict[str, Any]) -> dict[str, dict[str, Any] | None]:
     output: dict[str, dict[str, Any] | None] = {}
     for metric, fact_names in SEC_FACTS.items():
-        rows = _annual_facts(companyfacts, fact_names)
+        rows = _annual_facts(companyfacts, fact_names, units_to_try=SEC_FACT_UNITS.get(metric, ("USD",)))
         if not rows:
             output[metric] = None
             continue
@@ -96,7 +143,9 @@ def _metric_snapshot(companyfacts: dict[str, Any]) -> dict[str, dict[str, Any] |
         if prior and prior["value"] != 0:
             change_pct = (latest["value"] / prior["value"] - 1) * 100
         output[metric] = {
-            "value_usd": latest["value"],
+            "value": latest["value"],
+            "value_usd": latest["value"] if latest.get("unit") == "USD" else None,
+            "unit": latest.get("unit"),
             "period_end": latest["period_end"],
             "filed": latest["filed"],
             "change_yoy_pct": change_pct,
@@ -138,12 +187,14 @@ def fetch_sec_company_data(
     delay_seconds: float = 0.12,
     sleep: Callable[[float], None] = time.sleep,
     timeout: float = 20,
+    company_universe: tuple[dict[str, str], ...] | list[dict[str, str]] | None = None,
+    include_filings: bool = True,
 ) -> dict[str, Any]:
     """Fetch current filings and latest annual US-GAAP facts from SEC EDGAR."""
     user_agent = validate_sec_user_agent(user_agent)
     session = session or requests.Session()
     headers = {"User-Agent": user_agent, "Accept": "application/json"}
-    companies: list[dict[str, Any]] = []
+    company_results: list[dict[str, Any]] = []
     errors: list[str] = []
     request_count = 0
 
@@ -159,24 +210,28 @@ def fetch_sec_company_data(
             raise ValueError("SEC retornou JSON fora do formato esperado.")
         return payload
 
-    for company in SEC_COMPANIES:
+    for company in company_universe if company_universe is not None else SEC_COMPANIES:
         try:
-            submissions = get_json(SEC_SUBMISSIONS_URL.format(cik=company["cik"]))
+            submissions = get_json(SEC_SUBMISSIONS_URL.format(cik=company["cik"])) if include_filings else {}
             facts = get_json(SEC_COMPANYFACTS_URL.format(cik=company["cik"]))
-            companies.append({
+            company_results.append({
                 **company,
-                "filings": _latest_filings(submissions, company["cik"]),
+                "filings": _latest_filings(submissions, company["cik"]) if include_filings else [],
                 "annual_facts": _metric_snapshot(facts),
+                "annual_history": {
+                    metric: _annual_facts(facts, fact_names, units_to_try=SEC_FACT_UNITS.get(metric, ("USD",)))
+                    for metric, fact_names in SEC_FACTS.items()
+                },
             })
         except (requests.RequestException, ValueError, TypeError, KeyError) as exc:
             errors.append(f"{company['symbol']}: {type(exc).__name__}")
 
-    if not companies:
+    if not company_results:
         raise RuntimeError("SEC não retornou dados para a cesta acompanhada. " + ", ".join(errors))
     return {
-        "source": "SEC EDGAR · Submissions + CompanyFacts",
+        "source": "SEC EDGAR · Submissions + CompanyFacts" if include_filings else "SEC EDGAR · CompanyFacts",
         "captured_at": datetime.now(timezone.utc).isoformat(),
         "status": "partial" if errors else "available",
-        "companies": companies,
+        "companies": company_results,
         "errors": errors,
     }

@@ -3,6 +3,7 @@ import pytest
 from execution.sec_company_data import (
     SEC_COMPANIES,
     SEC_COMPANYFACTS_URL,
+    SEC_TERMINAL_US_COMPANIES,
     SEC_SUBMISSIONS_URL,
     _latest_filings,
     _metric_snapshot,
@@ -89,3 +90,21 @@ def test_fetch_requests_submissions_and_facts_for_each_company_with_rate_delay()
     assert all(call[1]["headers"]["User-Agent"].endswith("dev@example.com") for call in session.calls)
     assert session.calls[0][0] == SEC_SUBMISSIONS_URL.format(cik=SEC_COMPANIES[0]["cik"])
     assert session.calls[1][0] == SEC_COMPANYFACTS_URL.format(cik=SEC_COMPANIES[0]["cik"])
+
+
+def test_sec_adapter_can_fetch_an_expanded_universe_without_submissions():
+    session = _FakeSession()
+    selected = SEC_TERMINAL_US_COMPANIES[:2]
+
+    result = fetch_sec_company_data(
+        "TTS Terminal contact: dev@example.com",
+        session=session,
+        delay_seconds=0,
+        company_universe=selected,
+        include_filings=False,
+    )
+
+    assert [company["symbol"] for company in result["companies"]] == ["AAPL", "MSFT"]
+    assert len(session.calls) == 2
+    assert all("/submissions/" not in call[0] for call in session.calls)
+    assert all("annual_history" in company for company in result["companies"])
