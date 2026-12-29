@@ -9135,6 +9135,13 @@ def pagina_monitor_macro():
             for err in errors:
                 st.caption(str(err))
 
+    try:
+        from execution.bls_macro_panel import render_bls_macro_panel
+
+        render_bls_macro_panel()
+    except Exception as exc:
+        st.warning(f"Conferência BLS indisponível nesta sessão: {exc}")
+
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def _fetch_renda_fixa_tesouro_cached():
@@ -11809,6 +11816,12 @@ def render_operational_market_report():
 def pagina_market_report():
     """Página dedicada ao relatório operacional unificado."""
     painel_tickers_topo()
+    try:
+        from execution.sec_company_panel import render_sec_company_panel
+
+        render_sec_company_panel()
+    except Exception as exc:
+        st.warning(f"Dados SEC indisponíveis nesta sessão: {type(exc).__name__}.")
     render_operational_market_report()
 
 
