@@ -226,6 +226,8 @@ def test_fundamental_screen_ranks_dre_factors_and_explains_top_company():
     assert leader["classification"] == "Fundamentos fortes"
     assert leader["comparison_basis"] == "Setor"
     assert leader["income_growth_yoy"] == pytest.approx((220 / 150 - 1) * 100)
+    assert leader["annual_history"][-1]["revenue"] == 1200
+    assert leader["annual_history"][-1]["net_income"] == 220
     assert "Lucro" in " ".join(leader["drivers"])
     assert result["coverage"] == {"available": 3, "universe": 3}
 
@@ -331,6 +333,37 @@ def test_graham_valuation_does_not_fabricate_when_inputs_are_nonpositive_or_miss
     assert by_symbol["NOBV3"]["graham_status"] == "VPA não positivo"
     assert by_symbol["MISS3"]["graham_status"] == "LPA/VPA indisponível"
     assert all(row["valuation_score"] is None for row in result["rows"])
+
+
+def test_b3_quality_quant_joins_dre_and_cvm_history():
+    symbols = ["PETR4", "PRIO3", "RECV3"]
+    dre_rows = []
+    cvm_rows = []
+    for index, symbol in enumerate(symbols):
+        dre_rows.append({
+            "symbol": symbol,
+            "annual_history": [
+                {"period_end": "2024-12-31", "revenue": 100 - index * 10, "net_income": 10 - index * 2},
+                {"period_end": "2025-12-31", "revenue": 120 - index * 10, "net_income": 14 - index * 2},
+            ],
+        })
+        cvm_rows.append({
+            "symbol": symbol,
+            "history": [
+                {"year": 2024, "operating_cash_flow": 13 - index * 2, "capex_cash_flow": -2, "fcf_proxy": 11 - index * 2,
+                 "assets": 100, "equity": 50, "debt": 20 + index * 5, "cash": 5, "net_debt": 15 + index * 5},
+                {"year": 2025, "operating_cash_flow": 17 - index * 2, "capex_cash_flow": -3, "fcf_proxy": 14 - index * 2,
+                 "assets": 110, "equity": 55, "debt": 22 + index * 5, "cash": 6, "net_debt": 16 + index * 5},
+            ],
+        })
+
+    result = terminal_b3.build_b3_fundamental_quality_screen({"rows": dre_rows}, {"rows": cvm_rows})
+    petrol = next(row for row in result["rows"] if row["symbol"] == "PETR4")
+
+    assert petrol["quality_score"] is not None
+    assert petrol["fcf"] == pytest.approx(14)
+    assert petrol["roa_pct"] is not None
+    assert result["coverage"]["scored"] == 3
 
 
 def test_valuation_input_uses_public_brapi_for_free_symbols_and_yahoo_fallback(monkeypatch):

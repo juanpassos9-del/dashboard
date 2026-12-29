@@ -217,6 +217,8 @@ def download_dcf_input_screen(
         current_cash_direct = _read_cvm_csv(current_archive, latest_year, "DFC_MD_con", _CVM_CASHFLOW_COLUMNS)
         current_assets = _read_cvm_csv(current_archive, latest_year, "BPA_con", _CVM_BALANCE_COLUMNS)
         current_liabilities = _read_cvm_csv(current_archive, latest_year, "BPP_con", _CVM_BALANCE_COLUMNS)
+        prior_assets = _read_cvm_csv(prior_archive, prior_archive_year, "BPA_con", _CVM_BALANCE_COLUMNS)
+        prior_liabilities = _read_cvm_csv(prior_archive, prior_archive_year, "BPP_con", _CVM_BALANCE_COLUMNS)
         current_capital = _read_cvm_csv(current_archive, latest_year, "composicao_capital", _CVM_CAPITAL_COLUMNS)
     except (requests.RequestException, zipfile.BadZipFile, StopIteration, ValueError) as exc:
         return {
@@ -258,6 +260,40 @@ def download_dcf_input_screen(
                     "method": method if fcf is not None else None,
                 })
 
+        balance_history = []
+        if cvm_code is not None:
+            for fiscal_year in (latest_year - 2, latest_year - 1, latest_year):
+                balance = {"year": fiscal_year}
+                source_frames = (
+                    (current_assets, current_liabilities),
+                    (prior_assets, prior_liabilities),
+                )
+                for asset_frame, liability_frame in source_frames:
+                    asset_rows = _latest_balance(asset_frame, cvm_code, fiscal_year)
+                    liability_rows = _latest_balance(liability_frame, cvm_code, fiscal_year)
+                    for key, frame, account in (
+                        ("assets", asset_rows, "1"),
+                        ("cash", asset_rows, "1.01.01"),
+                        ("equity", liability_rows, "2.03"),
+                        ("current_debt", liability_rows, "2.01.04"),
+                        ("long_debt", liability_rows, "2.02.01"),
+                    ):
+                        if balance.get(key) is None:
+                            value, _ = _line_value(frame.assign(_version=0), account)
+                            if value is not None:
+                                balance[key] = value
+                current_debt_value = balance.get("current_debt")
+                long_debt_value = balance.get("long_debt")
+                if current_debt_value is not None or long_debt_value is not None:
+                    balance["debt"] = (current_debt_value or 0.0) + (long_debt_value or 0.0)
+                if balance.get("debt") is not None and balance.get("cash") is not None:
+                    balance["net_debt"] = balance["debt"] - balance["cash"]
+                balance_history.append(balance)
+
+        balance_by_year = {item["year"]: item for item in balance_history}
+        for history_row in history:
+            history_row.update(balance_by_year.get(history_row["year"], {}))
+
         company_cnpj = None
         if cvm_code is not None:
             company_rows = current_assets[pd.to_numeric(current_assets["CD_CVM"], errors="coerce") == cvm_code]
@@ -266,18 +302,10 @@ def download_dcf_input_screen(
         capital = _latest_capital(current_capital, company_cnpj) if cvm_code is not None else {
             "shares_outstanding": None, "shares_as_of": None,
         }
-        cash = current_debt = None
-        if cvm_code is not None:
-            asset_rows = _latest_balance(current_assets, cvm_code, latest_year)
-            liability_rows = _latest_balance(current_liabilities, cvm_code, latest_year)
-            cash, _ = _line_value(asset_rows.assign(_version=0), "1.01.01")
-            current_debt, _ = _line_value(liability_rows.assign(_version=0), "2.01.04")
-            long_debt, _ = _line_value(liability_rows.assign(_version=0), "2.02.01")
-            if current_debt is not None or long_debt is not None:
-                current_debt = (current_debt or 0.0) + (long_debt or 0.0)
-            else:
-                current_debt = None
-        net_debt = current_debt - cash if current_debt is not None and cash is not None else None
+        latest_balance = balance_by_year.get(latest_year, {})
+        cash = latest_balance.get("cash")
+        current_debt = latest_balance.get("debt")
+        net_debt = latest_balance.get("net_debt")
         valid_fcf = [item for item in history if item["fcf_proxy"] is not None]
         eligible_sector = asset.get("sector") not in _FINANCIAL_SECTORS
         if cvm_code is None:
@@ -297,6 +325,7 @@ def download_dcf_input_screen(
             "sector": asset.get("sector") or "Sem setor",
             "cvm_code": cvm_code,
             "history": history,
+            "balance_history": balance_history,
             **capital,
             "cash": cash,
             "debt": current_debt,

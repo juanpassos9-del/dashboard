@@ -10,6 +10,7 @@ import pandas as pd
 import requests
 import yfinance as yf
 
+from execution.fundamental_quality_quant import build_fundamental_quality_screen
 
 ASSET_UNIVERSE: list[dict[str, str]] = [
     {"symbol": "PETR4", "ticker": "PETR4.SA", "name": "Petrobras PN", "class": "Ação", "sector": "Petróleo e gás"},
@@ -374,6 +375,14 @@ def build_fundamental_screen(
             "consolidation": series.get("consolidation"),
             "periods": len(annual_rows),
             "recent_periods": [item.get("period_end") for item in recent],
+            "annual_history": [
+                {
+                    "period_end": item.get("period_end"),
+                    "revenue": _finite(item.get("revenue")),
+                    "net_income": _finite(item.get("net_income")),
+                }
+                for item in annual_rows
+            ],
             "latest_period": latest.get("period_end"),
             "period_age_days": period_age if period_age is not None and period_age >= 0 else None,
             "latest_net_income": latest_income,
@@ -482,6 +491,58 @@ def download_fundamental_screen(api_key: str = "", *, as_of: str | pd.Timestamp 
     result["errors"] = errors
     result["sources"] = sorted({row["income_source"] for row in result["rows"] if row.get("income_source") and row["income_source"] != "Fonte não identificada"})
     result["updated_at"] = pd.Timestamp.now(tz="UTC").isoformat()
+    return result
+
+
+def build_b3_fundamental_quality_screen(
+    fundamental_data: dict[str, Any], dcf_data: dict[str, Any],
+) -> dict[str, Any]:
+    """Join existing annual DRE and CVM DFP data for the additive quality quant."""
+    dre_by_symbol = {row.get("symbol"): row for row in fundamental_data.get("rows") or []}
+    cvm_by_symbol = {row.get("symbol"): row for row in dcf_data.get("rows") or []}
+    observations = []
+    for asset in (item for item in ASSET_UNIVERSE if item.get("class") == "Ação"):
+        symbol = asset["symbol"]
+        dre_row = dre_by_symbol.get(symbol) or {}
+        cvm_row = cvm_by_symbol.get(symbol) or {}
+        dre_history = dre_row.get("annual_history") or []
+        cvm_history = cvm_row.get("history") or []
+        cvm_by_year = {int(item["year"]): item for item in cvm_history if item.get("year") is not None}
+        dre_by_year = {
+            pd.Timestamp(item["period_end"]).year: item
+            for item in dre_history if item.get("period_end")
+        }
+        years = sorted(set(dre_by_year) | set(cvm_by_year))
+        history = []
+        for year in years:
+            dre = dre_by_year.get(year) or {}
+            cvm = cvm_by_year.get(year) or {}
+            history.append({
+                "year": year,
+                "period_end": dre.get("period_end") or f"{year}-12-31",
+                "revenue": dre.get("revenue"),
+                "net_income": dre.get("net_income"),
+                "operating_cash_flow": cvm.get("operating_cash_flow"),
+                "capex_cash_flow": cvm.get("capex_cash_flow"),
+                "fcf_proxy": cvm.get("fcf_proxy"),
+                "assets": cvm.get("assets"),
+                "equity": cvm.get("equity"),
+                "cash": cvm.get("cash"),
+                "debt": cvm.get("debt"),
+                "net_debt": cvm.get("net_debt"),
+            })
+        observations.append({
+            "asset": asset,
+            "source": "DRE pública + CVM DFP consolidada",
+            "history": history,
+        })
+    result = build_fundamental_quality_screen(observations)
+    result["source"] = "DRE pública + CVM · demonstrações anuais"
+    result["updated_at"] = max(
+        (value for value in (fundamental_data.get("updated_at"), dcf_data.get("updated_at")) if value),
+        default=None,
+    )
+    result["errors"] = (fundamental_data.get("errors") or []) + (dcf_data.get("errors") or [])
     return result
 
 

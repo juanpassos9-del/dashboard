@@ -10,6 +10,7 @@ from typing import Any
 import pandas as pd
 import yfinance as yf
 
+from execution.fundamental_quality_quant import build_fundamental_quality_screen
 from execution.sec_company_data import SEC_TERMINAL_US_COMPANIES, fetch_sec_company_data
 
 
@@ -381,6 +382,38 @@ def build_us_fundamental_screen(sec_payload: dict[str, Any]) -> dict[str, Any]:
         "errors": sec_payload.get("errors") or [],
         "source": "SEC EDGAR · demonstrações anuais 10-K",
     }
+
+
+def build_us_fundamental_quality_screen(sec_payload: dict[str, Any]) -> dict[str, Any]:
+    observations = []
+    metrics = (
+        "revenue", "net_income", "operating_cash_flow", "capex", "assets", "equity",
+        "cash", "current_debt", "long_term_debt",
+    )
+    for company in sec_payload.get("companies", []):
+        asset = _COMPANY_BY_SYMBOL.get(company.get("symbol"))
+        if not asset:
+            continue
+        annual = company.get("annual_history") or {}
+        by_period: dict[str, dict[str, Any]] = {}
+        for metric in metrics:
+            for item in annual.get(metric) or []:
+                period_end = str(item.get("period_end") or "")[:10]
+                value = item.get("value")
+                if period_end and value is not None:
+                    by_period.setdefault(period_end, {"period_end": period_end})[metric] = value
+        history = list(by_period.values())
+        for record in history:
+            if record.get("current_debt") is not None or record.get("long_term_debt") is not None:
+                record["debt"] = float(record.get("current_debt") or 0) + float(record.get("long_term_debt") or 0)
+            if record.get("debt") is not None and record.get("cash") is not None:
+                record["net_debt"] = record["debt"] - float(record["cash"])
+        observations.append({"asset": asset, "source": "SEC EDGAR · CompanyFacts", "history": history})
+    result = build_fundamental_quality_screen(observations)
+    result["updated_at"] = sec_payload.get("captured_at")
+    result["source"] = "SEC EDGAR · demonstrações anuais 10-K/10-Q"
+    result["errors"] = sec_payload.get("errors") or []
+    return result
 
 
 def build_us_graham_screen(sec_payload: dict[str, Any], price_rows: list[dict[str, Any]]) -> dict[str, Any]:

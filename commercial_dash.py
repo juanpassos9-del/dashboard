@@ -14398,7 +14398,7 @@ def _fetch_terminal_b3_graham_valuation_cached():
 
 
 @st.cache_data(ttl=21600, show_spinner=False)
-def _fetch_terminal_b3_dcf_inputs_cached(latest_full_year: int, cache_schema: str = "cvm-dcf-v1"):
+def _fetch_terminal_b3_dcf_inputs_cached(latest_full_year: int, cache_schema: str = "cvm-dcf-v2-balance-history"):
     from execution.terminal_b3 import ASSET_UNIVERSE
     from execution.terminal_b3_dcf import download_dcf_input_screen
 
@@ -16010,6 +16010,84 @@ def pagina_terminal_b3():
         if dcf_data.get("errors"):
             st.warning(f"Cobertura CVM parcial em {len(dcf_data['errors'])} ativo(s); campos ausentes permanecem vazios.")
 
+    st.markdown("### Quant complementar · qualidade fundamentalista")
+    st.caption(
+        "Camada nova, separada dos rankings e valuations existentes: compara caixa, rentabilidade, evolução e balanço "
+        "entre pares. As demonstrações são anuais; não é sinal de compra ou venda."
+    )
+    quality_refresh = st.button(
+        "Atualizar quant complementar",
+        key="terminal_b3_quality_quant_refresh",
+        help="Atualiza a DRE anual e os demonstrativos CVM necessários. Coleta somente ao clicar.",
+    )
+    quality_state_key = "terminal_b3_quality_quant"
+    if quality_refresh:
+        previous_quality = (st.session_state.get(quality_state_key) or {}).get("data")
+        _fetch_terminal_b3_fundamental_screen_cached.clear()
+        _fetch_terminal_b3_dcf_inputs_cached.clear()
+        with st.spinner("Atualizando DRE e balanços anuais para o screening complementar..."):
+            try:
+                from execution.terminal_b3 import build_b3_fundamental_quality_screen
+
+                has_brapi_key = bool(_get_secret_value("BRAPI_API_KEY", "BRAPI_TOKEN"))
+                quality_dre = _fetch_terminal_b3_fundamental_screen_cached(has_brapi_key)
+                quality_cvm = _fetch_terminal_b3_dcf_inputs_cached(int(pd.Timestamp.now().year) - 1)
+                quality_result = build_b3_fundamental_quality_screen(quality_dre, quality_cvm)
+                st.session_state[quality_state_key] = {"data": quality_result}
+            except Exception as exc:
+                st.session_state[quality_state_key] = {"data": previous_quality, "error": type(exc).__name__}
+
+    quality_state = st.session_state.get(quality_state_key) or {}
+    quality_data = quality_state.get("data")
+    if quality_state.get("error"):
+        st.warning(
+            f"Não foi possível atualizar o quant complementar ({quality_state['error']})."
+            + (" O último resultado válido foi preservado." if quality_data else "")
+        )
+    if not quality_data:
+        st.caption("Use o botão acima para gerar a nova leitura com as fontes anuais já integradas ao Terminal B3.")
+    else:
+        quality_rows = quality_data.get("rows") or []
+        quality_coverage = quality_data.get("coverage") or {}
+        quality_metrics = st.columns(4)
+        quality_metrics[0].metric("Score comparável", f"{quality_coverage.get('scored', 0)}/{quality_coverage.get('universe', 0)}")
+        quality_metrics[1].metric("Caixa", int(quality_coverage.get("cash_quality", 0)))
+        quality_metrics[2].metric("Rentabilidade", int(quality_coverage.get("profitability", 0)))
+        quality_metrics[3].metric("Momentum / balanço", f"{quality_coverage.get('momentum', 0)} / {quality_coverage.get('balance', 0)}")
+        scored_quality = [row for row in quality_rows if row.get("quality_score") is not None]
+        if scored_quality:
+            st.dataframe(pd.DataFrame([{
+                "Ativo": row["symbol"], "Empresa": row["name"], "Setor": row["sector"],
+                "Perfil": row["classification"], "Score relativo · 0–100": round(row["quality_score"], 1),
+                "Caixa": round(row["cash_quality_score"], 1) if row.get("cash_quality_score") is not None else "—",
+                "Rentabilidade": round(row["profitability_score"], 1) if row.get("profitability_score") is not None else "—",
+                "Momentum": round(row["momentum_score"], 1) if row.get("momentum_score") is not None else "—",
+                "Balanço": round(row["balance_score"], 1) if row.get("balance_score") is not None else "—",
+                "Conversão caixa/lucro": f"{row['cash_conversion_x']:.2f}x" if row.get("cash_conversion_x") is not None else "—",
+                "FCF / receita": f"{row['fcf_margin_pct']:+.1f}%" if row.get("fcf_margin_pct") is not None else "—",
+                "ROA": f"{row['roa_pct']:+.1f}%" if row.get("roa_pct") is not None else "—",
+                "ROE": f"{row['roe_pct']:+.1f}%" if row.get("roe_pct") is not None else "—",
+                "Exercício": row.get("latest_period") or "—", "Base": row["comparison_basis"],
+            } for row in quality_rows]), hide_index=True, use_container_width=True)
+            selected_quality_symbol = st.selectbox(
+                "Detalhar fatores observados", [row["symbol"] for row in scored_quality],
+                format_func=lambda symbol: f"{symbol} · {next((row['name'] for row in scored_quality if row['symbol'] == symbol), symbol)}",
+                key="terminal_b3_quality_quant_detail",
+            )
+            selected_quality = next(row for row in scored_quality if row["symbol"] == selected_quality_symbol)
+            st.write(
+                f"**{selected_quality['symbol']} · {selected_quality['classification']}** — "
+                + ("; ".join(selected_quality.get("drivers") or []) or "sem fatores acima do percentil 75 com cobertura suficiente.")
+            )
+        else:
+            st.info("Ainda não há pares e fatores suficientes para formar scores comparáveis; os valores ausentes não foram estimados.")
+        st.caption(
+            "O score é um percentil relativo, não probabilidade nem valuation. Conversão de caixa = fluxo operacional/lucro; "
+            "FCF = fluxo operacional − CAPEX. ROA/ROE usam saldos médios quando os dois exercícios existem. "
+            "Bancos usam patrimônio/ativos como proxy de capital contábil, não índice regulatório. "
+            "Percentis exigem ao menos três observações válidas; lacunas não recebem nota."
+        )
+
     sector_rows = report.get("sectors") or []
     asset_rows = report.get("rows") or []
     if sector_rows:
@@ -16293,6 +16371,7 @@ def pagina_terminal_us():
         build_sector_rotation_figure as build_us_sector_rotation_figure,
         build_us_dcf_screen,
         build_us_fundamental_screen,
+        build_us_fundamental_quality_screen,
         build_us_graham_screen,
     )
     from execution.summary_tech_quotes import summary_tech_subscriptions
@@ -16445,7 +16524,7 @@ def pagina_terminal_us():
     if sec_data:
         fundamental = build_us_fundamental_screen(sec_data)
         graham = build_us_graham_screen(sec_data, report.get("rows") or [])
-        fundamental_tab, graham_tab, dcf_tab = st.tabs(["DRE e qualidade", "Graham", "DCF"])
+        fundamental_tab, graham_tab, dcf_tab, quality_tab = st.tabs(["DRE e qualidade", "Graham", "DCF", "Qualidade ampliada"])
         with fundamental_tab:
             rows = fundamental.get("rows") or []
             metric_cols = st.columns(3)
@@ -16564,6 +16643,47 @@ def pagina_terminal_us():
                 st.caption("DCF exploratório de 5 anos: FCF = fluxo operacional − CAPEX, projetado pela taxa escolhida e descontado pelo WACC; valor terminal usa crescimento constante. Instituições financeiras são excluídas porque esse proxy de FCF não é apropriado para seu modelo de balanço. Sem cobertura comum para caixa, dívida, FCF, ações e fechamento não há preço calculado. Não é preço-alvo validado.")
             except ValueError as exc:
                 st.warning(str(exc))
+        with quality_tab:
+            quality_data = build_us_fundamental_quality_screen(sec_data)
+            quality_rows = quality_data.get("rows") or []
+            quality_coverage = quality_data.get("coverage") or {}
+            quality_metrics = st.columns(4)
+            quality_metrics[0].metric("Score comparável", f"{quality_coverage.get('scored', 0)}/{quality_coverage.get('universe', 0)}")
+            quality_metrics[1].metric("Qualidade do caixa", int(quality_coverage.get("cash_quality", 0)))
+            quality_metrics[2].metric("Rentabilidade", int(quality_coverage.get("profitability", 0)))
+            quality_metrics[3].metric("Momentum / balanço", f"{quality_coverage.get('momentum', 0)} / {quality_coverage.get('balance', 0)}")
+            scored_quality = [row for row in quality_rows if row.get("quality_score") is not None]
+            if scored_quality:
+                st.dataframe(pd.DataFrame([{
+                    "Ativo": row["symbol"], "Empresa": row["name"], "Setor": row["sector"],
+                    "Perfil": row["classification"], "Score relativo · 0–100": round(row["quality_score"], 1),
+                    "Caixa": round(row["cash_quality_score"], 1) if row.get("cash_quality_score") is not None else "—",
+                    "Rentabilidade": round(row["profitability_score"], 1) if row.get("profitability_score") is not None else "—",
+                    "Momentum": round(row["momentum_score"], 1) if row.get("momentum_score") is not None else "—",
+                    "Balanço": round(row["balance_score"], 1) if row.get("balance_score") is not None else "—",
+                    "Conversão caixa/lucro": f"{row['cash_conversion_x']:.2f}x" if row.get("cash_conversion_x") is not None else "—",
+                    "FCF / receita": f"{row['fcf_margin_pct']:+.1f}%" if row.get("fcf_margin_pct") is not None else "—",
+                    "ROA": f"{row['roa_pct']:+.1f}%" if row.get("roa_pct") is not None else "—",
+                    "ROE": f"{row['roe_pct']:+.1f}%" if row.get("roe_pct") is not None else "—",
+                    "Exercício": row.get("latest_period") or "—", "Base": row["comparison_basis"],
+                } for row in quality_rows]), hide_index=True, width="stretch")
+                selected_quality_symbol = st.selectbox(
+                    "Detalhar fatores observados", [row["symbol"] for row in scored_quality],
+                    format_func=lambda symbol: f"{symbol} · {next((row['name'] for row in scored_quality if row['symbol'] == symbol), symbol)}",
+                    key="terminal_us_quality_quant_detail",
+                )
+                selected_quality = next(row for row in scored_quality if row["symbol"] == selected_quality_symbol)
+                st.write(
+                    f"**{selected_quality['symbol']} · {selected_quality['classification']}** — "
+                    + ("; ".join(selected_quality.get("drivers") or []) or "sem fatores acima do percentil 75 com cobertura suficiente.")
+                )
+            else:
+                st.info("A SEC não forneceu pares e fatores suficientes para scores comparáveis nesta cesta.")
+            st.caption(
+                "Score relativo à cesta/setor, não probabilidade nem recomendação. FCF = fluxo operacional − CAPEX; "
+                "ROA/ROE usam saldos médios quando há dois exercícios comparáveis. Para instituições financeiras, "
+                "patrimônio/ativos é apenas proxy contábil, não índice regulatório. Campos sem dados permanecem vazios."
+            )
         if fundamental.get("errors"):
             st.warning(f"A SEC não retornou dados para {len(fundamental['errors'])} empresa(s); veja a cobertura individual antes de comparar.")
 

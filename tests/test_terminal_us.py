@@ -68,6 +68,31 @@ def test_us_fundamental_screen_scores_only_companies_with_multi_year_data():
     assert result["rows"][0]["latest_period"] == "2025-12-31"
 
 
+def test_us_quality_quant_joins_sec_history_without_changing_existing_fundamental_screen():
+    companies = []
+    for symbol, factor in (("AAPL", 1.2), ("MSFT", 1.0), ("NVDA", 0.8)):
+        company = _sec_company(symbol, [100, 110, 120], [15, 17, 20])
+        company["annual_history"].update({
+            "operating_cash_flow": [{"period_end": f"{year}-12-31", "value": value * factor} for year, value in zip((2023, 2024, 2025), (18, 20, 24))],
+            "capex": [{"period_end": f"{year}-12-31", "value": -value} for year, value in zip((2023, 2024, 2025), (3, 4, 5))],
+            "assets": [{"period_end": f"{year}-12-31", "value": value * 10} for year, value in zip((2023, 2024, 2025), (100, 110, 120))],
+            "equity": [{"period_end": f"{year}-12-31", "value": value * 5} for year, value in zip((2023, 2024, 2025), (100, 110, 120))],
+            "cash": [{"period_end": f"{year}-12-31", "value": 100} for year in (2023, 2024, 2025)],
+            "current_debt": [{"period_end": f"{year}-12-31", "value": 50} for year in (2023, 2024, 2025)],
+            "long_term_debt": [{"period_end": f"{year}-12-31", "value": 200} for year in (2023, 2024, 2025)],
+        })
+        companies.append(company)
+
+    result = terminal_us.build_us_fundamental_quality_screen({"captured_at": "2026-06-01T00:00:00Z", "companies": companies})
+    existing = terminal_us.build_us_fundamental_screen({"companies": companies})
+
+    aapl = next(row for row in result["rows"] if row["symbol"] == "AAPL")
+    assert aapl["quality_score"] is not None
+    assert aapl["cash_conversion_x"] is not None
+    assert result["source"].startswith("SEC EDGAR")
+    assert existing["coverage"]["scored"] == 3
+
+
 def test_graham_and_dcf_leave_missing_inputs_unpriced():
     payload = {"captured_at": "2026-06-01T00:00:00Z", "companies": [{
         "symbol": "AAPL",

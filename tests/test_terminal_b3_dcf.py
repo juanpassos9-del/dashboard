@@ -45,8 +45,12 @@ def test_cvm_loader_normalizes_fcfe_proxy_shares_and_net_debt(monkeypatch):
         _cash_row(2025, "PENULTIMO", "6.01", 80_000),
         _cash_row(2025, "PENULTIMO", "6.02.01", -15_000),
     ],
-        assets=[{"CNPJ_CIA": "00.000.000/0001-91", "CD_CVM": 5410, "DT_REFER": "2025-12-31", "VERSAO": 1, "DT_FIM_EXERC": "2025-12-31", "CD_CONTA": "1.01.01", "DS_CONTA": "Caixa", "VL_CONTA": 5_000, "ESCALA_MOEDA": "MIL"}],
+        assets=[
+            {"CNPJ_CIA": "00.000.000/0001-91", "CD_CVM": 5410, "DT_REFER": "2025-12-31", "VERSAO": 1, "DT_FIM_EXERC": "2025-12-31", "CD_CONTA": "1", "DS_CONTA": "Ativo total", "VL_CONTA": 100_000, "ESCALA_MOEDA": "MIL"},
+            {"CNPJ_CIA": "00.000.000/0001-91", "CD_CVM": 5410, "DT_REFER": "2025-12-31", "VERSAO": 1, "DT_FIM_EXERC": "2025-12-31", "CD_CONTA": "1.01.01", "DS_CONTA": "Caixa", "VL_CONTA": 5_000, "ESCALA_MOEDA": "MIL"},
+        ],
         liabilities=[
+            {"CNPJ_CIA": "00.000.000/0001-91", "CD_CVM": 5410, "DT_REFER": "2025-12-31", "VERSAO": 1, "DT_FIM_EXERC": "2025-12-31", "CD_CONTA": "2.03", "DS_CONTA": "Patrimônio líquido", "VL_CONTA": 50_000, "ESCALA_MOEDA": "MIL"},
             {"CNPJ_CIA": "00.000.000/0001-91", "CD_CVM": 5410, "DT_REFER": "2025-12-31", "VERSAO": 1, "DT_FIM_EXERC": "2025-12-31", "CD_CONTA": "2.01.04", "DS_CONTA": "Dívida CP", "VL_CONTA": 10_000, "ESCALA_MOEDA": "MIL"},
             {"CNPJ_CIA": "00.000.000/0001-91", "CD_CVM": 5410, "DT_REFER": "2025-12-31", "VERSAO": 1, "DT_FIM_EXERC": "2025-12-31", "CD_CONTA": "2.02.01", "DS_CONTA": "Dívida LP", "VL_CONTA": 40_000, "ESCALA_MOEDA": "MIL"},
         ],
@@ -65,7 +69,18 @@ def test_cvm_loader_normalizes_fcfe_proxy_shares_and_net_debt(monkeypatch):
         _cash_row(2024, "ULTIMO", "6.02.01", -18_000),
         _cash_row(2023, "PENULTIMO", "6.01", 70_000),
         _cash_row(2023, "PENULTIMO", "6.02.01", -10_000),
-    ])
+    ],
+        assets=[
+            {"CNPJ_CIA": "00.000.000/0001-91", "CD_CVM": 5410, "DT_REFER": "2024-12-31", "VERSAO": 1, "DT_FIM_EXERC": "2024-12-31", "CD_CONTA": "1", "DS_CONTA": "Ativo total", "VL_CONTA": 90_000, "ESCALA_MOEDA": "MIL"},
+            {"CNPJ_CIA": "00.000.000/0001-91", "CD_CVM": 5410, "DT_REFER": "2024-12-31", "VERSAO": 1, "DT_FIM_EXERC": "2024-12-31", "CD_CONTA": "1.01.01", "DS_CONTA": "Caixa", "VL_CONTA": 4_000, "ESCALA_MOEDA": "MIL"},
+            {"CNPJ_CIA": "00.000.000/0001-91", "CD_CVM": 5410, "DT_REFER": "2023-12-31", "VERSAO": 1, "DT_FIM_EXERC": "2023-12-31", "CD_CONTA": "1", "DS_CONTA": "Ativo total", "VL_CONTA": 80_000, "ESCALA_MOEDA": "MIL"},
+            {"CNPJ_CIA": "00.000.000/0001-91", "CD_CVM": 5410, "DT_REFER": "2023-12-31", "VERSAO": 1, "DT_FIM_EXERC": "2023-12-31", "CD_CONTA": "1.01.01", "DS_CONTA": "Caixa", "VL_CONTA": 3_000, "ESCALA_MOEDA": "MIL"},
+        ],
+        liabilities=[
+            {"CNPJ_CIA": "00.000.000/0001-91", "CD_CVM": 5410, "DT_REFER": "2024-12-31", "VERSAO": 1, "DT_FIM_EXERC": "2024-12-31", "CD_CONTA": "2.03", "DS_CONTA": "Patrimônio líquido", "VL_CONTA": 45_000, "ESCALA_MOEDA": "MIL"},
+            {"CNPJ_CIA": "00.000.000/0001-91", "CD_CVM": 5410, "DT_REFER": "2023-12-31", "VERSAO": 1, "DT_FIM_EXERC": "2023-12-31", "CD_CONTA": "2.03", "DS_CONTA": "Patrimônio líquido", "VL_CONTA": 40_000, "ESCALA_MOEDA": "MIL"},
+        ],
+    )
     monkeypatch.setattr(dcf, "_download_archive", lambda year: current if year == 2025 else prior)
 
     result = dcf.download_dcf_input_screen([
@@ -77,6 +92,9 @@ def test_cvm_loader_normalizes_fcfe_proxy_shares_and_net_debt(monkeypatch):
     assert row["history"][0]["fcf_proxy"] == pytest.approx(80_000_000)
     assert row["shares_outstanding"] == 98_000_000
     assert row["net_debt"] == pytest.approx(45_000_000)
+    assert row["balance_history"][-1]["assets"] == pytest.approx(100_000_000)
+    assert row["balance_history"][-1]["equity"] == pytest.approx(50_000_000)
+    assert row["history"][0]["assets"] == pytest.approx(100_000_000)
     assert row["eligible"] is True
 
 
