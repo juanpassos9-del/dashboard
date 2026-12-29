@@ -16423,6 +16423,7 @@ def pagina_terminal_us():
 
     st.title("Terminal EUA")
     st.caption("Ações americanas · rotação setorial, força relativa e fundamentos oficiais. Cotações diárias e ticks sintéticos são identificados separadamente.")
+    report_download_slot = st.empty()
     try:
         get_cryptodash_realtime_hub().configure_group("terminal_us_live_stocks", summary_tech_subscriptions())
     except Exception as exc:
@@ -16746,17 +16747,22 @@ def pagina_terminal_us():
         quality=quality_data,
         profit_price=us_profit_state,
     )
-    us_pdf = build_terminal_report_pdf(title="Terminal EUA · Relatório completo", sections=us_export_sheets)
-    st.download_button(
-        "Baixar relatório completo · PDF",
-        data=us_pdf,
-        file_name=f"terminal_eua_relatorio_{datetime.now(ZoneInfo('America/Sao_Paulo')).strftime('%Y%m%d_%H%M')}.pdf",
-        mime="application/pdf",
-        key="terminal_us_download_complete_report",
-        type="primary",
-        width="stretch",
-        help="Gera um relatório paginado com cotações, rotação, SEC, DRE, Graham, DCF e quants já carregados nesta sessão.",
-    )
+    try:
+        us_pdf = build_terminal_report_pdf(title="Terminal EUA · Relatório completo", sections=us_export_sheets)
+        with report_download_slot.container():
+            st.download_button(
+                "Baixar relatório completo · PDF",
+                data=us_pdf,
+                file_name=f"terminal_eua_relatorio_{datetime.now(ZoneInfo('America/Sao_Paulo')).strftime('%Y%m%d_%H%M')}.pdf",
+                mime="application/pdf",
+                key="terminal_us_download_complete_report",
+                type="primary",
+                width="stretch",
+                help="Gera um relatório paginado com cotações, rotação, SEC, DRE, Graham, DCF e quants já carregados nesta sessão.",
+            )
+    except Exception as exc:
+        with report_download_slot.container():
+            st.warning(f"O relatório PDF não pôde ser montado nesta atualização ({type(exc).__name__}). Os dados e quants da página continuam disponíveis.")
 
 
 def pagina_watchlist():
