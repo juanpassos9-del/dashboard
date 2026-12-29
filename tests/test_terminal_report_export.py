@@ -1,32 +1,30 @@
-from io import BytesIO
-
-from openpyxl import load_workbook
-
 from execution.terminal_report_export import (
-    build_excel_workbook,
+    _column_chunks,
     build_terminal_b3_export_sheets,
+    build_terminal_report_pdf,
     build_terminal_us_export_sheets,
 )
 
 
-def test_b3_export_includes_all_loaded_quants_and_nested_history():
-    sheets = build_terminal_b3_export_sheets(
+def test_b3_pdf_contains_loaded_quants_history_and_methodology():
+    sections = build_terminal_b3_export_sheets(
         report={"rows": [{"symbol": "PETR4", "price": 35.5}], "sectors": [{"sector": "Energia", "weekly": 1.2}]},
         dre_screen={"rows": [{"symbol": "PETR4", "annual_history": [{"period_end": "2025-12-31", "net_income": 10}]}]},
-        graham={"rows": [{"symbol": "PETR4", "graham_price": 40}]},
+        graham={"rows": [{"symbol": "PETR4", "graham_price": 40, "graham_discount_pct": 11.25}]},
         dcf={"rows": [{"symbol": "PETR4", "history": [{"year": 2025, "fcf_proxy": 12}], "balance_history": [{"year": 2025, "equity": 80}]}]},
         quality={"rows": [{"symbol": "PETR4", "quality_score": 77, "drivers": ["FCF"]}]},
         dcf_current={"symbol": "PETR4", "scenario": {"equity_value": 100, "projections": [{"year": 2026, "fcf": 15}]}, "sensitivity": [{"Ke": 12, "value": 42}]},
     )
 
-    workbook = load_workbook(BytesIO(build_excel_workbook(sheets)), data_only=True)
-    assert {"Cotacoes", "Screening DRE", "DRE Historico", "Graham", "CVM Fluxo", "CVM Balanco", "Quant Qualidade", "DCF Cenario", "DCF Projecoes", "DCF Sensibilidade"}.issubset(workbook.sheetnames)
-    assert workbook["CVM Fluxo"]["C2"].value == 2025
-    assert workbook["Quant Qualidade"]["C2"].value == "[\"FCF\"]"
+    assert {"Cotacoes", "Screening DRE", "DRE Historico", "Graham", "CVM Fluxo", "CVM Balanco", "Quant Qualidade", "DCF Cenario", "DCF Projecoes", "DCF Sensibilidade", "Metodos e premissas"}.issubset(sections)
+    pdf = build_terminal_report_pdf(title="Terminal B3 · Relatório completo", sections=sections)
+    assert pdf.startswith(b"%PDF-")
+    assert pdf.rstrip().endswith(b"%%EOF")
+    assert len(pdf) > 3000
 
 
-def test_us_export_marks_unloaded_sources_and_includes_sec_history():
-    sheets = build_terminal_us_export_sheets(
+def test_us_pdf_marks_unloaded_sources_and_includes_sec_history():
+    sections = build_terminal_us_export_sheets(
         report={"rows": [{"symbol": "AAPL", "price": 200}], "sectors": []},
         sec_data={"source": "SEC EDGAR", "companies": [{
             "symbol": "AAPL", "name": "Apple",
@@ -39,8 +37,31 @@ def test_us_export_marks_unloaded_sources_and_includes_sec_history():
         quality={"rows": [{"symbol": "AAPL", "quality_score": 75}]},
     )
 
-    workbook = load_workbook(BytesIO(build_excel_workbook(sheets)), data_only=True)
-    assert "SEC Historico" in workbook.sheetnames
-    assert workbook["SEC Historico"]["C2"].value == "revenue"
-    coverage_rows = list(workbook["Cobertura"].values)
-    assert any(row[0] == "Graham" and row[1] == "Não carregado / sem observações" for row in coverage_rows[1:])
+    assert "SEC Historico" in sections
+    assert sections["SEC Historico"][0]["metric"] == "revenue"
+    assert any(row["Conjunto"] == "Graham" and row["Estado"] == "Não carregado / sem observações" for row in sections["Cobertura"])
+    pdf = build_terminal_report_pdf(title="Terminal EUA · Relatório completo", sections=sections)
+    assert pdf.startswith(b"%PDF-")
+    assert pdf.rstrip().endswith(b"%%EOF")
+    assert len(pdf) > 2500
+
+
+def test_wide_tables_are_split_without_dropping_any_column():
+    columns = ["symbol", "name"] + [f"metric_{index}" for index in range(12)]
+    chunks = _column_chunks(columns, max_columns=6)
+
+    assert len(chunks) == 3
+    assert all("symbol" in chunk and "name" in chunk for chunk in chunks)
+    assert {column for chunk in chunks for column in chunk} == set(columns)
+
+
+def test_pdf_paginates_large_tables():
+    rows = [
+        {"symbol": f"EQ{index:03d}", "name": f"Empresa {index}", **{f"metric_{field}": index * field for field in range(1, 13)}}
+        for index in range(120)
+    ]
+
+    pdf = build_terminal_report_pdf(title="Terminal EUA", sections={"Cotacoes": rows})
+
+    assert pdf.startswith(b"%PDF-")
+    assert len(pdf) > 12000

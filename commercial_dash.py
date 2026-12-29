@@ -15286,7 +15286,7 @@ def pagina_terminal_b3():
         build_sector_rotation_figure,
         market_read,
     )
-    from execution.terminal_report_export import build_excel_workbook, build_terminal_b3_export_sheets
+    from execution.terminal_report_export import build_terminal_b3_export_sheets, build_terminal_report_pdf
 
     st.title("Terminal B3")
     st.caption("Ações, ETFs e BDRs negociados na B3 · desempenho por pregões, força relativa e amplitude de mercado")
@@ -16120,16 +16120,16 @@ def pagina_terminal_b3():
         profit_price=b3_profit_state.get("data") or {},
         macro_context=macro_context,
     )
-    b3_workbook = build_excel_workbook(b3_export_sheets)
+    b3_pdf = build_terminal_report_pdf(title="Terminal B3 · Relatório completo", sections=b3_export_sheets)
     st.download_button(
-        "Baixar relatório completo · Excel",
-        data=b3_workbook,
-        file_name=f"terminal_b3_relatorio_{datetime.now(ZoneInfo('America/Sao_Paulo')).strftime('%Y%m%d_%H%M')}.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "Baixar relatório completo · PDF",
+        data=b3_pdf,
+        file_name=f"terminal_b3_relatorio_{datetime.now(ZoneInfo('America/Sao_Paulo')).strftime('%Y%m%d_%H%M')}.pdf",
+        mime="application/pdf",
         key="terminal_b3_download_complete_report",
         type="primary",
         width="stretch",
-        help="Exporta cotações, rotação, DRE, Graham, dados CVM/DCF e quants já carregados nesta sessão.",
+        help="Gera um relatório paginado com cotações, rotação, fundamentos, Graham, DCF e quants já carregados nesta sessão.",
     )
 
     sector_rows = report.get("sectors") or []
@@ -16419,7 +16419,7 @@ def pagina_terminal_us():
         build_us_graham_screen,
     )
     from execution.summary_tech_quotes import summary_tech_subscriptions
-    from execution.terminal_report_export import build_excel_workbook, build_terminal_us_export_sheets
+    from execution.terminal_report_export import build_terminal_report_pdf, build_terminal_us_export_sheets
 
     st.title("Terminal EUA")
     st.caption("Ações americanas · rotação setorial, força relativa e fundamentos oficiais. Cotações diárias e ticks sintéticos são identificados separadamente.")
@@ -16746,16 +16746,16 @@ def pagina_terminal_us():
         quality=quality_data,
         profit_price=us_profit_state,
     )
-    us_workbook = build_excel_workbook(us_export_sheets)
+    us_pdf = build_terminal_report_pdf(title="Terminal EUA · Relatório completo", sections=us_export_sheets)
     st.download_button(
-        "Baixar relatório completo · Excel",
-        data=us_workbook,
-        file_name=f"terminal_eua_relatorio_{datetime.now(ZoneInfo('America/Sao_Paulo')).strftime('%Y%m%d_%H%M')}.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "Baixar relatório completo · PDF",
+        data=us_pdf,
+        file_name=f"terminal_eua_relatorio_{datetime.now(ZoneInfo('America/Sao_Paulo')).strftime('%Y%m%d_%H%M')}.pdf",
+        mime="application/pdf",
         key="terminal_us_download_complete_report",
         type="primary",
         width="stretch",
-        help="Exporta cotações, rotação, SEC, DRE, Graham, DCF e quants já carregados nesta sessão.",
+        help="Gera um relatório paginado com cotações, rotação, SEC, DRE, Graham, DCF e quants já carregados nesta sessão.",
     )
 
 
