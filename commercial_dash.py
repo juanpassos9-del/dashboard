@@ -11846,6 +11846,45 @@ def _fetch_terminal_us_fundamentals_cached(user_agent: str):
     return fetch_terminal_us_fundamentals(user_agent)
 
 
+def _load_terminal_cached_state(
+    state_key: str,
+    loader,
+    *,
+    force_refresh: bool = False,
+    spinner_text: str,
+    ttl_seconds: int = 21600,
+    retry_seconds: int = 900,
+) -> dict[str, Any]:
+    """Load a cached terminal dataset on page entry without retrying failures on every rerun."""
+    state = st.session_state.get(state_key) or {}
+    if not isinstance(state, dict) or "data" not in state:
+        state = {"data": state if state else None}
+    now = time.time()
+    loaded_key = f"{state_key}__loaded_at"
+    attempted_key = f"{state_key}__attempted_at"
+    loaded_at = st.session_state.get(loaded_key)
+    attempted_at = st.session_state.get(attempted_key)
+
+    if not force_refresh:
+        if loaded_at is not None and now - float(loaded_at) < ttl_seconds:
+            return state
+        if attempted_at is not None and now - float(attempted_at) < retry_seconds:
+            return state
+
+    previous_data = state.get("data")
+    st.session_state[attempted_key] = now
+    try:
+        with st.spinner(spinner_text):
+            data = loader()
+    except Exception as exc:
+        state = {"data": previous_data, "error": type(exc).__name__}
+    else:
+        state = {"data": data, "error": None}
+        st.session_state[loaded_key] = now
+    st.session_state[state_key] = state
+    return state
+
+
 @st.cache_data(ttl=21600, show_spinner=False)
 def _fetch_terminal_us_company_price_history_cached(symbol: str):
     from execution.terminal_us import download_us_company_price_history
@@ -15308,8 +15347,13 @@ def pagina_terminal_b3():
                 st.error(f"Não foi possível carregar o Terminal B3: {exc}")
                 report = None
     if not report or not report.get("rows"):
-        st.info("Os dados ainda não foram carregados ou a fonte não retornou histórico. Use o botão para tentar novamente.")
-        return
+        st.info("O histórico de preços ainda não está disponível; os fundamentos serão carregados separadamente quando possível.")
+        report = report or {}
+        report.setdefault("rows", [])
+        report.setdefault("sectors", [])
+        report.setdefault("coverage", {"available": 0, "universe": len(ASSET_UNIVERSE)})
+        report.setdefault("benchmark", {})
+        report.setdefault("market_breadth", {})
 
     screen_data = {}
     valuation_data = {}
@@ -15490,26 +15534,23 @@ def pagina_terminal_b3():
     screen_button = st.button(
         "Atualizar screening fundamentalista",
         key="terminal_b3_fundamental_screen_refresh",
-        help="Consulta a DRE anual das ações da amostra. O resultado fica em cache por até 6 horas.",
+        help="Atualiza a DRE anual das ações da amostra. Os dados também são carregados automaticamente ao abrir e ficam em cache por até 6 horas.",
     )
     fundamental_screen_key = "terminal_b3_fundamental_screen"
     if screen_button:
-        previous_screen = (st.session_state.get(fundamental_screen_key) or {}).get("data")
         _fetch_terminal_b3_fundamental_screen_cached.clear()
-        with st.spinner("Coletando DRE anual das ações da amostra e calculando os fatores..."):
-            try:
-                has_brapi_key = bool(_get_secret_value("BRAPI_API_KEY", "BRAPI_TOKEN"))
-                screen_data = _fetch_terminal_b3_fundamental_screen_cached(has_brapi_key)
-                st.session_state[fundamental_screen_key] = {"data": screen_data}
-            except Exception as exc:
-                st.session_state[fundamental_screen_key] = {"data": previous_screen, "error": type(exc).__name__}
-
-    screen_state = st.session_state.get(fundamental_screen_key) or {}
+    has_brapi_key = bool(_get_secret_value("BRAPI_API_KEY", "BRAPI_TOKEN"))
+    screen_state = _load_terminal_cached_state(
+        fundamental_screen_key,
+        lambda: _fetch_terminal_b3_fundamental_screen_cached(has_brapi_key),
+        force_refresh=screen_button,
+        spinner_text="Carregando DRE anual e calculando automaticamente o screening fundamentalista...",
+    )
     screen_data = screen_state.get("data") or {}
     if screen_state.get("error"):
         st.warning(f"Falha ao atualizar o screening ({screen_state['error']})." + (" Mantive o último resultado disponível." if screen_data else ""))
     if not screen_data:
-        st.caption("Clique em atualizar para calcular o ranking com as demonstrações anuais disponíveis. Nenhuma coleta fundamentalista é iniciada automaticamente.")
+        st.caption("O screening será exibido quando a fonte anual fornecer dados válidos; a tentativa automática é limitada pelo cache e pelo intervalo de retentativa.")
     else:
         screen_rows = screen_data.get("rows") or []
         screen_coverage = screen_data.get("coverage") or {}
@@ -15633,25 +15674,22 @@ def pagina_terminal_b3():
     valuation_button = st.button(
         "Atualizar valuation",
         key="terminal_b3_graham_refresh",
-        help="Busca LPA/VPA em fontes gratuitas disponíveis. A coleta é manual e fica em cache por até 6 horas.",
+        help="Atualiza LPA/VPA em fontes gratuitas. Os dados também são carregados automaticamente ao abrir e ficam em cache por até 6 horas.",
     )
     valuation_state_key = "terminal_b3_graham_valuation"
     if valuation_button:
-        previous_valuation = (st.session_state.get(valuation_state_key) or {}).get("data")
         _fetch_terminal_b3_graham_valuation_cached.clear()
-        with st.spinner("Consultando LPA, VPA e preço das ações disponíveis..."):
-            try:
-                valuation_data = _fetch_terminal_b3_graham_valuation_cached()
-                st.session_state[valuation_state_key] = {"data": valuation_data}
-            except Exception as exc:
-                st.session_state[valuation_state_key] = {"data": previous_valuation, "error": type(exc).__name__}
-
-    valuation_state = st.session_state.get(valuation_state_key) or {}
+    valuation_state = _load_terminal_cached_state(
+        valuation_state_key,
+        _fetch_terminal_b3_graham_valuation_cached,
+        force_refresh=valuation_button,
+        spinner_text="Carregando LPA, VPA e preços para calcular Graham e múltiplos...",
+    )
     valuation_data = valuation_state.get("data") or {}
     if valuation_state.get("error"):
         st.warning(f"Falha ao atualizar o valuation ({valuation_state['error']})." + (" O último resultado válido foi mantido." if valuation_data else ""))
     if not valuation_data:
-        st.caption("Clique em atualizar para coletar as estatísticas. Nenhum dado de valuation é consultado automaticamente ao abrir a página.")
+        st.caption("O valuation será exibido automaticamente quando LPA, VPA e preço tiverem cobertura nas fontes gratuitas.")
     else:
         valuation_rows = valuation_data.get("rows") or []
         valuation_coverage = valuation_data.get("coverage") or {}
@@ -15773,27 +15811,24 @@ def pagina_terminal_b3():
     st.session_state.pop("terminal_b3_dcf_export_context", None)
     st.markdown("### DCF · fluxo de caixa descontado")
     st.caption(
-        "Base fundamentalista gratuita da CVM. Coleta manual, sem API paga. O modelo usa CFO − CAPEX como proxy de fluxo ao acionista; "
+        "Base fundamentalista gratuita da CVM, carregada automaticamente ao abrir e atualizada pelo cache. O modelo usa CFO − CAPEX como proxy de fluxo ao acionista; "
         "não incorpora novas captações/amortizações de dívida e, por isso, não subtrai dívida novamente."
     )
     dcf_button = st.button(
         "Carregar fundamentos CVM",
         key="terminal_b3_dcf_refresh",
-        help="Baixa os DFPs anuais consolidados mais recentes e mantém o resultado em cache por até 6 horas.",
+        help="Atualiza os DFPs anuais consolidados. A coleta também ocorre automaticamente ao abrir e fica em cache por até 6 horas.",
     )
     dcf_state_key = "terminal_b3_dcf_inputs"
     if dcf_button:
-        previous_dcf = (st.session_state.get(dcf_state_key) or {}).get("data")
         _fetch_terminal_b3_dcf_inputs_cached.clear()
-        latest_full_year = int(pd.Timestamp.now().year) - 1
-        with st.spinner("Baixando DFPs consolidados da CVM e normalizando fluxo, CAPEX e ações..."):
-            try:
-                dcf_data = _fetch_terminal_b3_dcf_inputs_cached(latest_full_year)
-                st.session_state[dcf_state_key] = {"data": dcf_data}
-            except Exception as exc:
-                st.session_state[dcf_state_key] = {"data": previous_dcf, "error": type(exc).__name__}
-
-    dcf_state = st.session_state.get(dcf_state_key) or {}
+    latest_full_year = int(pd.Timestamp.now().year) - 1
+    dcf_state = _load_terminal_cached_state(
+        dcf_state_key,
+        lambda: _fetch_terminal_b3_dcf_inputs_cached(latest_full_year),
+        force_refresh=dcf_button,
+        spinner_text="Carregando DFPs consolidados da CVM e calculando automaticamente os dados de fluxo de caixa...",
+    )
     dcf_data = dcf_state.get("data") or {}
     if dcf_state.get("error"):
         st.warning(
@@ -15801,7 +15836,7 @@ def pagina_terminal_b3():
             + (" O último conjunto válido foi preservado." if dcf_data else "")
         )
     if not dcf_data:
-        st.caption("Clique em carregar para consultar os arquivos oficiais. Nada é baixado automaticamente ao abrir a página.")
+        st.caption("Os dados CVM serão exibidos quando a fonte anual estiver disponível; a coleta automática respeita cache e intervalo de retentativa.")
     elif not dcf_data.get("rows"):
         st.warning("A fonte CVM não retornou arquivos válidos nesta tentativa. Os demais módulos do Terminal B3 continuam disponíveis.")
         for error in (dcf_data.get("errors") or [])[:3]:
@@ -15860,29 +15895,25 @@ def pagina_terminal_b3():
             dcf_selected = next(row for row in dcf_eligible_rows if row["symbol"] == dcf_selected_symbol)
             dcf_market_key = f"terminal_b3_dcf_market_{dcf_selected_symbol}"
             share_key = f"terminal_b3_dcf_shares_{dcf_selected_symbol}"
-            if st.button("Atualizar Selic e beta", key=f"terminal_b3_dcf_market_refresh_{dcf_selected_symbol}"):
+            dcf_market_refresh = st.button("Atualizar Selic e beta", key=f"terminal_b3_dcf_market_refresh_{dcf_selected_symbol}")
+            if dcf_market_refresh:
                 _fetch_terminal_b3_dcf_market_inputs_cached.clear()
-                with st.spinner("Consultando a Meta Selic do BCB e estimando beta contra BOVA11..."):
-                    try:
-                        dcf_market = _fetch_terminal_b3_dcf_market_inputs_cached(dcf_selected.get("ticker") or "")
-                        st.session_state[dcf_market_key] = dcf_market
-                        if dcf_market.get("risk_free_pct") is not None:
-                            st.session_state[f"terminal_b3_dcf_rf_{dcf_selected_symbol}"] = float(dcf_market["risk_free_pct"])
-                        if dcf_market.get("beta") is not None:
-                            st.session_state[f"terminal_b3_dcf_beta_{dcf_selected_symbol}"] = float(dcf_market["beta"])
-                        if dcf_market.get("shares_outstanding") is not None:
-                            st.session_state[share_key] = float(dcf_market["shares_outstanding"]) / 1_000_000
-                    except Exception as exc:
-                        st.session_state[dcf_market_key] = {"error": type(exc).__name__}
-
-            dcf_market = st.session_state.get(dcf_market_key) or {}
+            dcf_market_state = _load_terminal_cached_state(
+                dcf_market_key,
+                lambda: _fetch_terminal_b3_dcf_market_inputs_cached(dcf_selected.get("ticker") or ""),
+                force_refresh=dcf_market_refresh,
+                spinner_text=f"Carregando Selic e estimativa de beta para {dcf_selected_symbol}...",
+            )
+            dcf_market = dcf_market_state.get("data") or {}
+            if dcf_market_state.get("error"):
+                st.caption(f"Insumos automáticos de Selic/beta indisponíveis ({dcf_market_state['error']}); os campos continuam editáveis.")
             rf_key = f"terminal_b3_dcf_rf_{dcf_selected_symbol}"
             beta_key = f"terminal_b3_dcf_beta_{dcf_selected_symbol}"
-            if rf_key not in st.session_state:
+            if rf_key not in st.session_state or dcf_market_refresh:
                 st.session_state[rf_key] = float(dcf_market.get("risk_free_pct") or 0.0)
-            if beta_key not in st.session_state:
+            if beta_key not in st.session_state or dcf_market_refresh:
                 st.session_state[beta_key] = float(dcf_market.get("beta") if dcf_market.get("beta") is not None else 1.0)
-            if share_key not in st.session_state:
+            if share_key not in st.session_state or dcf_market_refresh:
                 st.session_state[share_key] = float(dcf_market.get("shares_outstanding") or 0.0) / 1_000_000
             dcf_controls = st.columns(6)
             dcf_rf = dcf_controls[0].number_input(
@@ -16039,25 +16070,38 @@ def pagina_terminal_b3():
     quality_refresh = st.button(
         "Atualizar quant complementar",
         key="terminal_b3_quality_quant_refresh",
-        help="Atualiza a DRE anual e os demonstrativos CVM necessários. Coleta somente ao clicar.",
+        help="Atualiza a DRE e os demonstrativos CVM e recalcula o quant. Os dados também são carregados automaticamente ao abrir.",
     )
     quality_state_key = "terminal_b3_quality_quant"
     if quality_refresh:
-        previous_quality = (st.session_state.get(quality_state_key) or {}).get("data")
         _fetch_terminal_b3_fundamental_screen_cached.clear()
         _fetch_terminal_b3_dcf_inputs_cached.clear()
-        with st.spinner("Atualizando DRE e balanços anuais para o screening complementar..."):
-            try:
-                from execution.terminal_b3 import build_b3_fundamental_quality_screen
+        _load_terminal_cached_state(
+            fundamental_screen_key,
+            lambda: _fetch_terminal_b3_fundamental_screen_cached(has_brapi_key),
+            force_refresh=True,
+            spinner_text="Atualizando DRE anual para o quant complementar...",
+        )
+        _load_terminal_cached_state(
+            dcf_state_key,
+            lambda: _fetch_terminal_b3_dcf_inputs_cached(latest_full_year),
+            force_refresh=True,
+            spinner_text="Atualizando demonstrativos CVM para o quant complementar...",
+        )
+        st.rerun()
 
-                has_brapi_key = bool(_get_secret_value("BRAPI_API_KEY", "BRAPI_TOKEN"))
-                quality_dre = _fetch_terminal_b3_fundamental_screen_cached(has_brapi_key)
-                quality_cvm = _fetch_terminal_b3_dcf_inputs_cached(int(pd.Timestamp.now().year) - 1)
-                quality_result = build_b3_fundamental_quality_screen(quality_dre, quality_cvm)
-                st.session_state[quality_state_key] = {"data": quality_result}
-            except Exception as exc:
-                st.session_state[quality_state_key] = {"data": previous_quality, "error": type(exc).__name__}
+    from execution.terminal_b3 import build_b3_fundamental_quality_screen
 
+    quality_state = st.session_state.get(quality_state_key) or {}
+    quality_data = quality_state.get("data")
+    if screen_data or dcf_data:
+        try:
+            quality_data = build_b3_fundamental_quality_screen(screen_data, dcf_data)
+            quality_state = {"data": quality_data, "error": None}
+            st.session_state[quality_state_key] = quality_state
+        except Exception as exc:
+            quality_state = {"data": quality_data, "error": type(exc).__name__}
+            st.session_state[quality_state_key] = quality_state
     quality_state = st.session_state.get(quality_state_key) or {}
     quality_data = quality_state.get("data")
     if quality_state.get("error"):
@@ -16066,7 +16110,7 @@ def pagina_terminal_b3():
             + (" O último resultado válido foi preservado." if quality_data else "")
         )
     if not quality_data:
-        st.caption("Use o botão acima para gerar a nova leitura com as fontes anuais já integradas ao Terminal B3.")
+        st.caption("A leitura de qualidade será calculada automaticamente quando DRE e dados anuais da CVM estiverem disponíveis.")
     else:
         quality_rows = quality_data.get("rows") or []
         quality_coverage = quality_data.get("coverage") or {}
@@ -16543,7 +16587,7 @@ def pagina_terminal_us():
             st.dataframe(pd.DataFrame(asset_table), hide_index=True, width="stretch")
 
     st.markdown("### Fundamentos e valuation")
-    st.caption("Coleta sob demanda de demonstrações anuais públicas da SEC. A atualização fundamentalista não roda ao abrir a página.")
+    st.caption("Demonstrações anuais públicas da SEC e quants calculados automaticamente ao abrir. Atualização manual disponível; cache de até 6 horas.")
     sec_col, sec_status_col = st.columns([1, 3])
     with sec_col:
         load_sec = st.button("Atualizar dados SEC", type="primary", width="stretch", key="terminal_us_sec_refresh")
@@ -16553,20 +16597,30 @@ def pagina_terminal_us():
             st.caption("Configure `SEC_USER_AGENT` nos Secrets do Streamlit com nome do aplicativo e e-mail válido para habilitar a coleta oficial.")
         else:
             st.caption("SEC EDGAR · CompanyFacts · anual. Cotações de comparação vêm dos fechamentos diários da cesta acima.")
-    if load_sec:
-        if not user_agent:
-            st.session_state["terminal_us_sec_error"] = "SEC_USER_AGENT não configurado"
-        else:
-            _fetch_terminal_us_fundamentals_cached.clear()
-            with st.spinner("Consultando demonstrações anuais oficiais da SEC..."):
-                try:
-                    st.session_state["terminal_us_sec_data"] = _fetch_terminal_us_fundamentals_cached(user_agent)
-                    st.session_state.pop("terminal_us_sec_error", None)
-                except Exception as exc:
-                    st.session_state["terminal_us_sec_error"] = type(exc).__name__
-    if st.session_state.get("terminal_us_sec_error"):
-        st.warning(f"Fundamentos SEC indisponíveis: {st.session_state['terminal_us_sec_error']}.")
+    if load_sec and not user_agent:
+        st.session_state["terminal_us_sec_error"] = "SEC_USER_AGENT não configurado"
+    sec_load_state = {}
     sec_data = st.session_state.get("terminal_us_sec_data")
+    if user_agent:
+        if load_sec:
+            _fetch_terminal_us_fundamentals_cached.clear()
+        sec_load_state = _load_terminal_cached_state(
+            "terminal_us_sec_auto_state",
+            lambda: _fetch_terminal_us_fundamentals_cached(user_agent),
+            force_refresh=load_sec,
+            spinner_text="Carregando demonstrações SEC e calculando os quants de fundamentos...",
+        )
+        if sec_load_state.get("data") is not None:
+            sec_data = sec_load_state["data"]
+            st.session_state["terminal_us_sec_data"] = sec_data
+        if sec_load_state.get("error"):
+            st.session_state["terminal_us_sec_error"] = sec_load_state["error"]
+        else:
+            st.session_state.pop("terminal_us_sec_error", None)
+    if st.session_state.get("terminal_us_sec_error"):
+        st.warning(f"Fundamentos SEC indisponíveis: {st.session_state['terminal_us_sec_error']}. Mantive os dados anteriores, se havia.")
+    if not sec_data:
+        st.caption("Os quants aparecem automaticamente depois da coleta SEC. Sem `SEC_USER_AGENT` válido ou se a fonte falhar, os demais dados do terminal continuam disponíveis.")
     fundamental = {}
     graham = {}
     dcf = {}
