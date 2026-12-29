@@ -15286,6 +15286,7 @@ def pagina_terminal_b3():
         build_sector_rotation_figure,
         market_read,
     )
+    from execution.terminal_report_export import build_excel_workbook, build_terminal_b3_export_sheets
 
     st.title("Terminal B3")
     st.caption("Ações, ETFs e BDRs negociados na B3 · desempenho por pregões, força relativa e amplitude de mercado")
@@ -15769,6 +15770,7 @@ def pagina_terminal_b3():
         if valuation_data.get("errors"):
             st.warning(f"LPA, VPA ou cotação sem cobertura completa em {len(valuation_data['errors'])} empresa(s); os campos faltantes aparecem vazios.")
 
+    st.session_state.pop("terminal_b3_dcf_export_context", None)
     st.markdown("### DCF · fluxo de caixa descontado")
     st.caption(
         "Base fundamentalista gratuita da CVM. Coleta manual, sem API paga. O modelo usa CFO − CAPEX como proxy de fluxo ao acionista; "
@@ -15930,6 +15932,24 @@ def pagina_terminal_b3():
                 forecast_growth_pct=dcf_growth,
                 terminal_growth_pct=dcf_terminal_growth,
             )
+            dcf_export_market_row = next(
+                (row for row in (report.get("rows") or []) if row.get("symbol") == dcf_selected_symbol),
+                {},
+            )
+            st.session_state["terminal_b3_dcf_export_context"] = {
+                "symbol": dcf_selected_symbol,
+                "name": dcf_selected.get("name"),
+                "market_price": dcf_export_market_row.get("price"),
+                "market_date": dcf_export_market_row.get("last_date"),
+                "risk_free_pct": dcf_rf,
+                "beta": dcf_beta,
+                "erp_pct": dcf_erp,
+                "cost_of_equity_pct": dcf_ke,
+                "forecast_growth_pct": dcf_growth,
+                "terminal_growth_pct": dcf_terminal_growth,
+                "shares": dcf_shares,
+                "scenario": dcf_scenario,
+            }
             if dcf_rf <= 0:
                 st.warning("Carregue a Selic do BCB ou informe manualmente uma taxa livre de risco positiva antes de calcular o DCF.")
             elif dcf_scenario.get("equity_value") is None:
@@ -15973,6 +15993,7 @@ def pagina_terminal_b3():
                     terminal_growth_pct=dcf_terminal_growth,
                     forecast_growth_pct=dcf_growth,
                 )
+                st.session_state["terminal_b3_dcf_export_context"]["sensitivity"] = sensitivity_rows
                 sensitivity_display = []
                 for sensitivity in sensitivity_rows:
                     sensitivity_display.append({
@@ -16087,6 +16108,29 @@ def pagina_terminal_b3():
             "Bancos usam patrimônio/ativos como proxy de capital contábil, não índice regulatório. "
             "Percentis exigem ao menos três observações válidas; lacunas não recebem nota."
         )
+
+    b3_profit_state = st.session_state.get("terminal_b3_profit_price") or {}
+    b3_export_sheets = build_terminal_b3_export_sheets(
+        report=report,
+        dre_screen=screen_data,
+        graham=valuation_data,
+        dcf=dcf_data,
+        quality=quality_data,
+        dcf_current=st.session_state.get("terminal_b3_dcf_export_context"),
+        profit_price=b3_profit_state.get("data") or {},
+        macro_context=macro_context,
+    )
+    b3_workbook = build_excel_workbook(b3_export_sheets)
+    st.download_button(
+        "Baixar relatório completo · Excel",
+        data=b3_workbook,
+        file_name=f"terminal_b3_relatorio_{datetime.now(ZoneInfo('America/Sao_Paulo')).strftime('%Y%m%d_%H%M')}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        key="terminal_b3_download_complete_report",
+        type="primary",
+        width="stretch",
+        help="Exporta cotações, rotação, DRE, Graham, dados CVM/DCF e quants já carregados nesta sessão.",
+    )
 
     sector_rows = report.get("sectors") or []
     asset_rows = report.get("rows") or []
@@ -16375,6 +16419,7 @@ def pagina_terminal_us():
         build_us_graham_screen,
     )
     from execution.summary_tech_quotes import summary_tech_subscriptions
+    from execution.terminal_report_export import build_excel_workbook, build_terminal_us_export_sheets
 
     st.title("Terminal EUA")
     st.caption("Ações americanas · rotação setorial, força relativa e fundamentos oficiais. Cotações diárias e ticks sintéticos são identificados separadamente.")
@@ -16521,6 +16566,10 @@ def pagina_terminal_us():
     if st.session_state.get("terminal_us_sec_error"):
         st.warning(f"Fundamentos SEC indisponíveis: {st.session_state['terminal_us_sec_error']}.")
     sec_data = st.session_state.get("terminal_us_sec_data")
+    fundamental = {}
+    graham = {}
+    dcf = {}
+    quality_data = {}
     if sec_data:
         fundamental = build_us_fundamental_screen(sec_data)
         graham = build_us_graham_screen(sec_data, report.get("rows") or [])
@@ -16686,6 +16735,28 @@ def pagina_terminal_us():
             )
         if fundamental.get("errors"):
             st.warning(f"A SEC não retornou dados para {len(fundamental['errors'])} empresa(s); veja a cobertura individual antes de comparar.")
+
+    us_profit_state = st.session_state.get("terminal_us_profit_price") or {}
+    us_export_sheets = build_terminal_us_export_sheets(
+        report=report,
+        sec_data=sec_data,
+        dre_screen=fundamental,
+        graham=graham,
+        dcf=dcf,
+        quality=quality_data,
+        profit_price=us_profit_state,
+    )
+    us_workbook = build_excel_workbook(us_export_sheets)
+    st.download_button(
+        "Baixar relatório completo · Excel",
+        data=us_workbook,
+        file_name=f"terminal_eua_relatorio_{datetime.now(ZoneInfo('America/Sao_Paulo')).strftime('%Y%m%d_%H%M')}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        key="terminal_us_download_complete_report",
+        type="primary",
+        width="stretch",
+        help="Exporta cotações, rotação, SEC, DRE, Graham, DCF e quants já carregados nesta sessão.",
+    )
 
 
 def pagina_watchlist():
