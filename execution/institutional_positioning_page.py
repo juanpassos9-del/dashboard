@@ -42,9 +42,12 @@ def _radar_rows(markets: list[dict]) -> list[dict]:
                 "Participante": category["name"],
                 "Líquido (% OI)": category.get("net_pct_oi"),
                 "Mudança vs. relatório anterior (p.p.)": category.get("change_pp"),
+                "Mudança de longs (contr.)": category.get("change_long"),
+                "Mudança de shorts (contr.)": category.get("change_short"),
                 "Percentil histórico": category.get("percentile"),
                 "Relatórios na base": category.get("history_count", 0),
-                "Leitura": category.get("reading", ""),
+                "Decomposição do fluxo": category.get("flow_interpretation", ""),
+                "Concentração": category.get("crowding_interpretation", ""),
                 "Alerta": ", ".join(category.get("alerts") or []) or "—",
             })
     return rows
@@ -93,7 +96,71 @@ def pagina_posicionamento_institucional() -> None:
     if errors:
         st.warning("Uma ou mais famílias CFTC não responderam; a tabela identifica quais mercados ficaram sem cobertura.")
 
-    radar_tab, history_tab, coverage_tab = st.tabs(["Radar de posicionamento", "Histórico", "Cobertura e método"])
+    st.subheader("Leitura geral")
+    st.info(data.get("overall_interpretation") or "Síntese indisponível.")
+    st.caption(
+        "A síntese conta registros sem ponderá-los entre ativos. Ela descreve o posicionamento publicado, "
+        "não confirma a direção atual das cotações."
+    )
+
+    intelligence_tab, radar_tab, history_tab, coverage_tab = st.tabs([
+        "Inteligência de mercado", "Radar detalhado", "Histórico", "Cobertura e método",
+    ])
+
+    with intelligence_tab:
+        st.subheader("Leitura por classe")
+        class_summaries = data.get("class_summaries") or []
+        if class_summaries:
+            class_frame = pd.DataFrame(class_summaries).rename(columns={
+                "asset_class": "Classe",
+                "covered_assets": "Contratos cobertos",
+                "participant_records": "Registros de participantes",
+                "net_long_records": "Líquidos comprados",
+                "net_short_records": "Líquidos vendidos",
+                "near_neutral_records": "Próximos de neutro",
+                "increasing_net_records": "Saldo avançou",
+                "decreasing_net_records": "Saldo recuou",
+                "alert_records": "Alertas estatísticos",
+                "reading": "Interpretação descritiva",
+            })
+            st.dataframe(class_frame, use_container_width=True, hide_index=True)
+        else:
+            st.info("Sem contratos cobertos para sintetizar por classe.")
+
+        st.subheader("Interpretação por ativo")
+        class_filter = st.selectbox(
+            "Classe para detalhar",
+            ["Todas"] + sorted({market["asset_class"] for market in covered}),
+            key="cot_intelligence_class",
+        )
+        narrative_markets = [
+            market for market in covered
+            if class_filter == "Todas" or market["asset_class"] == class_filter
+        ]
+        for market in narrative_markets:
+            title = f"{market['asset']} · relatório {market.get('report_date') or 'sem data'}"
+            with st.expander(title):
+                st.write(market.get("market_interpretation") or "Interpretação indisponível.")
+                details = [{
+                    "Participante": category["name"],
+                    "Posição": category.get("net_pct_oi"),
+                    "Mudança (p.p.)": category.get("change_pp"),
+                    "Percentil": category.get("percentile"),
+                    "Fluxo": category.get("flow_interpretation"),
+                    "Leitura histórica": category.get("crowding_interpretation"),
+                } for category in market.get("categories") or []]
+                if details:
+                    st.dataframe(
+                        pd.DataFrame(details),
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config={
+                            "Posição": st.column_config.NumberColumn(format="%+.1f%%"),
+                            "Mudança (p.p.)": st.column_config.NumberColumn(format="%+.2f"),
+                            "Percentil": st.column_config.NumberColumn(format="%.0f"),
+                        },
+                    )
+                st.caption(f"{market.get('mapping_note', '')} Data-base: {market.get('report_date') or 'indisponível'}.")
 
     with radar_tab:
         filters = st.columns([1, 1])
@@ -115,6 +182,8 @@ def pagina_posicionamento_institucional() -> None:
                 column_config={
                     "Líquido (% OI)": st.column_config.NumberColumn(format="%+.1f%%"),
                     "Mudança vs. relatório anterior (p.p.)": st.column_config.NumberColumn(format="%+.2f"),
+                    "Mudança de longs (contr.)": st.column_config.NumberColumn(format="%+.0f"),
+                    "Mudança de shorts (contr.)": st.column_config.NumberColumn(format="%+.0f"),
                     "Percentil histórico": st.column_config.NumberColumn(format="%.0f"),
                 },
             )
@@ -138,7 +207,8 @@ def pagina_posicionamento_institucional() -> None:
             alert_frame = pd.DataFrame(alerts).rename(columns={
                 "asset": "Ativo", "category": "Participante", "alert": "Contexto",
                 "report_date": "Relatório", "net_pct_oi": "Líquido (% OI)",
-                "change_pp": "Mudança (p.p.)", "percentile": "Percentil", "reading": "Leitura",
+                "change_pp": "Mudança (p.p.)", "flow_interpretation": "Decomposição do fluxo",
+                "percentile": "Percentil", "reading": "Leitura", "market_interpretation": "Leitura do ativo",
             })
             st.dataframe(alert_frame, use_container_width=True, hide_index=True)
             st.caption("Extremos e mudanças incomuns descrevem posicionamento agregado; não indicam reversão nem direção futura por si sós.")

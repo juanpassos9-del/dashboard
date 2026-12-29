@@ -48,7 +48,12 @@ def test_market_payload_calculates_net_change_and_historical_extreme():
     assert asset_managers["net_pct_oi"] == 80.0
     assert asset_managers["change_pp"] > 80.0
     assert asset_managers["percentile"] >= 90.0
-    assert "Extremo superior histórico" in asset_managers["alerts"]
+    assert asset_managers["change_long"] == 800.0
+    assert asset_managers["change_short"] == -48.0
+    assert "Posição no extremo superior histórico" in asset_managers["alerts"]
+    assert "aumentaram posições compradas" in asset_managers["flow_interpretation"]
+    assert "reduziram posições vendidas" in asset_managers["flow_interpretation"]
+    assert "Divergência de exposição" in result["group_reading"]
 
 
 def test_market_payload_marks_missing_contract_as_uncovered():
@@ -74,4 +79,6 @@ def test_dashboard_keeps_mapping_and_coverage_explicit():
     assert result["mapped_count"] == len(CFTC_MARKETS)
     assert result["covered_count"] == 1
     assert result["latest_report_date"] == "2026-05-29"
+    assert "contagem não ponderada" in result["overall_interpretation"]
+    assert result["class_summaries"][0]["covered_assets"] == 1
     assert any(market["asset"] == market_spec.asset and market["covered"] for market in result["markets"])

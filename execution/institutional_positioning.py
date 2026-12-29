@@ -15,6 +15,7 @@ TFF_DATASET = "udgc-27he"
 DISAGGREGATED_DATASET = "rxbv-e226"
 DEFAULT_HISTORY_LIMIT = 260
 MIN_HISTORY_FOR_STATS = 52
+NEUTRAL_NET_THRESHOLD_PP = 0.1
 
 
 @dataclass(frozen=True)
@@ -152,6 +153,176 @@ def _positions(row: dict[str, Any], dataset_id: str) -> dict[str, dict[str, floa
     return output
 
 
+def _direction(net_pct_oi: float | None) -> str:
+    if net_pct_oi is None or abs(net_pct_oi) < NEUTRAL_NET_THRESHOLD_PP:
+        return "próxima de neutra"
+    return "líquida comprada" if net_pct_oi > 0 else "líquida vendida"
+
+
+def _flow_interpretation(
+    change_long: float | None,
+    change_short: float | None,
+    change_pp: float | None,
+) -> tuple[str, str]:
+    if change_pp is None:
+        return "Sem relatório anterior para comparar o fluxo.", "sem_base"
+
+    if change_long is None or change_short is None:
+        movement = "avançou" if change_pp > 0 else "recuou" if change_pp < 0 else "ficou estável"
+        return f"Saldo líquido {movement} {abs(change_pp):.2f} p.p.; decomposição long/short indisponível.", "mudança_liquida"
+
+    long_action = (
+        "aumentaram posições compradas" if change_long > 0
+        else "reduziram posições compradas" if change_long < 0
+        else "mantiveram posições compradas"
+    )
+    short_action = (
+        "aumentaram posições vendidas" if change_short > 0
+        else "reduziram posições vendidas" if change_short < 0
+        else "mantiveram posições vendidas"
+    )
+    net_movement = "avançou" if change_pp > 0 else "recuou" if change_pp < 0 else "ficou estável"
+    if change_pp > 0:
+        flow_state = "saldo_comprador_ampliando"
+    elif change_pp < 0:
+        flow_state = "saldo_vendedor_ampliando"
+    else:
+        flow_state = "saldo_sem_alteracao"
+    text = (
+        f"Longs {long_action}; shorts {short_action}. "
+        f"Saldo líquido {net_movement} {abs(change_pp):.2f} p.p."
+    )
+    return text, flow_state
+
+
+def _crowding_interpretation(net_pct_oi: float, percentile: float | None) -> str:
+    if percentile is None:
+        return "Histórico ainda insuficiente para classificar concentração."
+    if percentile >= 90:
+        if net_pct_oi > NEUTRAL_NET_THRESHOLD_PP:
+            return "Saldo comprado em faixa historicamente alta; concentração pode ampliar a sensibilidade a uma reversão, sem antecipá-la."
+        if net_pct_oi < -NEUTRAL_NET_THRESHOLD_PP:
+            return "Saldo está no extremo superior da série, mas continua líquido vendido."
+        return "Saldo próximo de neutro, embora no extremo superior da própria série."
+    if percentile <= 10:
+        if net_pct_oi < -NEUTRAL_NET_THRESHOLD_PP:
+            return "Saldo vendido em faixa historicamente alta; concentração pode ampliar a sensibilidade a uma reversão, sem antecipá-la."
+        if net_pct_oi > NEUTRAL_NET_THRESHOLD_PP:
+            return "Saldo está no extremo inferior da série, mas continua líquido comprado."
+        return "Saldo próximo de neutro, embora no extremo inferior da própria série."
+    return "Posicionamento dentro da faixa histórica intermediária."
+
+
+def _market_group_reading(dataset_id: str, categories: list[dict[str, Any]]) -> str:
+    by_name = {category["name"]: category for category in categories}
+    if dataset_id == TFF_DATASET:
+        first = by_name.get("Asset managers")
+        second = by_name.get("Leveraged money")
+        if not first or not second:
+            return "Amostra insuficiente para comparar Asset Managers e Leveraged Money."
+        first_direction = _direction(first.get("net_pct_oi"))
+        second_direction = _direction(second.get("net_pct_oi"))
+        if first_direction != "próxima de neutra" and second_direction != "próxima de neutra" and first_direction != second_direction:
+            return (
+                "Divergência de exposição: Asset Managers estão "
+                f"{first_direction} e Leveraged Money estão {second_direction}."
+            )
+        first_change = first.get("change_pp")
+        second_change = second.get("change_pp")
+        if first_change is not None and second_change is not None and first_change * second_change < 0:
+            return "Os saldos recentes de Asset Managers e Leveraged Money caminharam em direções opostas."
+        if first_direction == second_direction and first_direction != "próxima de neutra":
+            return f"Asset Managers e Leveraged Money estão ambos {first_direction}; isso mostra alinhamento de posição, não confirmação de preço."
+        return "Asset Managers e Leveraged Money não exibem alinhamento direcional claro nesta leitura."
+
+    managed = by_name.get("Managed money")
+    producers = by_name.get("Producers / merchants")
+    if managed and producers:
+        return (
+            f"Managed Money está { _direction(managed.get('net_pct_oi')) }; "
+            f"Produtores/comerciantes estão { _direction(producers.get('net_pct_oi')) }. "
+            "São grupos com funções distintas; o contraste não é classificado como divergência de sinal."
+        )
+    return "Amostra insuficiente para uma leitura cruzada dos grupos deste contrato."
+
+
+def _market_interpretation(market: dict[str, Any]) -> str:
+    categories = market.get("categories") or []
+    preferred = ("Leveraged money", "Managed money", "Asset managers", "Producers / merchants")
+    lead = next((item for name in preferred for item in categories if item["name"] == name), None)
+    if lead is None and categories:
+        lead = categories[0]
+    if lead is None:
+        return "Sem categorias de participantes válidas para interpretar este contrato."
+
+    position = _direction(lead.get("net_pct_oi"))
+    parts = [
+        f"{lead['name']}: {position} ({lead.get('net_pct_oi', 0):+.1f}% do open interest).",
+        lead.get("flow_interpretation", "Sem decomposição de fluxo."),
+        lead.get("crowding_interpretation", "Histórico insuficiente."),
+        market.get("group_reading", ""),
+    ]
+    if market.get("mapping_note"):
+        parts.append(market["mapping_note"])
+    return " ".join(part for part in parts if part)
+
+
+def _class_summaries(markets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for market in markets:
+        if market.get("covered"):
+            grouped.setdefault(market["asset_class"], []).append(market)
+
+    summaries = []
+    for asset_class, class_markets in sorted(grouped.items()):
+        categories = [category for market in class_markets for category in market.get("categories") or []]
+        long_count = sum(category.get("net_pct_oi", 0) > NEUTRAL_NET_THRESHOLD_PP for category in categories)
+        short_count = sum(category.get("net_pct_oi", 0) < -NEUTRAL_NET_THRESHOLD_PP for category in categories)
+        neutral_count = len(categories) - long_count - short_count
+        increasing_count = sum((category.get("change_pp") or 0) > 0 for category in categories)
+        decreasing_count = sum((category.get("change_pp") or 0) < 0 for category in categories)
+        extreme_count = sum(bool(category.get("alerts")) for category in categories)
+        summaries.append({
+            "asset_class": asset_class,
+            "covered_assets": len(class_markets),
+            "participant_records": len(categories),
+            "net_long_records": long_count,
+            "net_short_records": short_count,
+            "near_neutral_records": neutral_count,
+            "increasing_net_records": increasing_count,
+            "decreasing_net_records": decreasing_count,
+            "alert_records": extreme_count,
+            "reading": (
+                f"{len(class_markets)} contratos cobertos; entre {len(categories)} combinações ativo/participante, "
+                f"{long_count} estão líquidas compradas, {short_count} vendidas e {neutral_count} próximas de neutras. "
+                f"Desde o relatório anterior, o saldo avançou em {increasing_count} e recuou em {decreasing_count}; "
+                f"{extreme_count} registros têm alerta estatístico. Contagens descritivas, sem ponderação entre contratos."
+            ),
+        })
+    return summaries
+
+
+def _overall_interpretation(markets: list[dict[str, Any]], latest_report_date: str | None) -> str:
+    covered = [market for market in markets if market.get("covered")]
+    categories = [category for market in covered for category in market.get("categories") or []]
+    if not categories:
+        return "Ainda não há categorias de posicionamento válidas para uma síntese."
+    long_count = sum(category.get("net_pct_oi", 0) > NEUTRAL_NET_THRESHOLD_PP for category in categories)
+    short_count = sum(category.get("net_pct_oi", 0) < -NEUTRAL_NET_THRESHOLD_PP for category in categories)
+    neutral_count = len(categories) - long_count - short_count
+    rising = sum((category.get("change_pp") or 0) > 0 for category in categories)
+    falling = sum((category.get("change_pp") or 0) < 0 for category in categories)
+    alert_count = sum(bool(category.get("alerts")) for category in categories)
+    return (
+        f"Relatório-base de {latest_report_date or 'data indisponível'}: {len(covered)} contratos com dados e "
+        f"{len(categories)} combinações ativo/participante. Há {long_count} saldos líquidos comprados, "
+        f"{short_count} vendidos e {neutral_count} próximos de neutros; o saldo avançou em {rising} registros e "
+        f"recuou em {falling}. Foram encontrados {alert_count} registros com extremos ou variações incomuns. "
+        "Esta é uma contagem não ponderada entre contratos; leia os instrumentos e participantes separadamente, "
+        "sem tratá-la como consenso direcional do mercado."
+    )
+
+
 def _select_fields(dataset_id: str) -> str:
     position_fields = TFF_POSITION_FIELDS if dataset_id == TFF_DATASET else DISAGG_POSITION_FIELDS
     return ",".join((*COMMON_FIELDS, *position_fields))
@@ -232,6 +403,9 @@ def _category_history(rows: list[dict[str, Any]], dataset_id: str, open_interest
                 "date": report_day.isoformat(),
                 "net": net,
                 "net_pct_oi": net / open_interest * 100.0,
+                "long": values.get("long"),
+                "short": values.get("short"),
+                "spread": values.get("spread"),
                 "open_interest": open_interest,
             })
     for series in output.values():
@@ -278,31 +452,39 @@ def _market_payload(market: CFTCMarket, rows: list[dict[str, Any]]) -> dict[str,
         baseline = values[:-1]
         net_pct_oi = float(current_series["net_pct_oi"])
         change_pp = net_pct_oi - float(prior_series["net_pct_oi"]) if prior_series else None
+        current_position = current_positions.get(category, {})
+        change_long = (
+            float(current_position["long"]) - float(prior_series["long"])
+            if prior_series and current_position.get("long") is not None and prior_series.get("long") is not None
+            else None
+        )
+        change_short = (
+            float(current_position["short"]) - float(prior_series["short"])
+            if prior_series and current_position.get("short") is not None and prior_series.get("short") is not None
+            else None
+        )
+        change_spread = (
+            float(current_position["spread"]) - float(prior_series["spread"])
+            if prior_series and current_position.get("spread") is not None and prior_series.get("spread") is not None
+            else None
+        )
         changes = [float(values[index]["net_pct_oi"]) - float(values[index - 1]["net_pct_oi"]) for index in range(1, len(values) - 1)]
         change_z = _z_score(change_pp, changes) if change_pp is not None else None
         percentile = _percentile(net_pct_oi, [float(item["net_pct_oi"]) for item in baseline])
-        position = "líquida comprada" if net_pct_oi > 0 else "líquida vendida" if net_pct_oi < 0 else "neutra"
-        if percentile is None:
-            reading = "Amostra histórica insuficiente para percentil."
-        elif percentile >= 90:
-            reading = f"Exposição {position} em faixa superior incomum do histórico."
-        elif percentile <= 10:
-            reading = f"Exposição {position} em faixa inferior incomum do histórico."
-        elif change_pp is not None and change_pp > 0:
-            reading = "Exposição líquida aumentou desde o relatório anterior."
-        elif change_pp is not None and change_pp < 0:
-            reading = "Exposição líquida diminuiu desde o relatório anterior."
-        else:
-            reading = "Exposição líquida sem mudança relevante no último intervalo."
+        flow_interpretation, flow_state = _flow_interpretation(change_long, change_short, change_pp)
+        crowding_interpretation = _crowding_interpretation(net_pct_oi, percentile)
+        reading = (
+            f"Posição { _direction(net_pct_oi) } em {net_pct_oi:+.1f}% do OI. "
+            f"{flow_interpretation} {crowding_interpretation}"
+        )
 
         alerts = []
         if percentile is not None and percentile >= 90:
-            alerts.append("Extremo superior histórico")
+            alerts.append("Posição no extremo superior histórico")
         elif percentile is not None and percentile <= 10:
-            alerts.append("Extremo inferior histórico")
+            alerts.append("Posição no extremo inferior histórico")
         if change_z is not None and abs(change_z) >= 2.0:
-            alerts.append("Mudança atípica entre relatórios")
-        current_position = current_positions.get(category, {})
+            alerts.append("Variação atípica entre relatórios")
         categories.append({
             "name": category,
             "long": _number(current_position.get("long")),
@@ -312,16 +494,22 @@ def _market_payload(market: CFTCMarket, rows: list[dict[str, Any]]) -> dict[str,
             "net_pct_oi": net_pct_oi,
             "change_net": float(current_series["net"] - float(prior_series["net"])) if prior_series else None,
             "change_pp": change_pp,
+            "change_long": change_long,
+            "change_short": change_short,
+            "change_spread": change_spread,
             "percentile": percentile,
             "z_score": _z_score(net_pct_oi, [float(item["net_pct_oi"]) for item in baseline]),
             "change_z_score": change_z,
             "history_count": len(baseline),
+            "flow_state": flow_state,
+            "flow_interpretation": flow_interpretation,
+            "crowding_interpretation": crowding_interpretation,
             "reading": reading,
             "alerts": alerts,
             "history": values[-DEFAULT_HISTORY_LIMIT:],
         })
 
-    return {
+    market_payload = {
         "asset": market.asset,
         "asset_class": market.asset_class,
         "dataset_id": market.dataset_id,
@@ -335,6 +523,9 @@ def _market_payload(market: CFTCMarket, rows: list[dict[str, Any]]) -> dict[str,
         "history_count": len(ordered_rows),
         "categories": categories,
     }
+    market_payload["group_reading"] = _market_group_reading(market.dataset_id, categories)
+    market_payload["market_interpretation"] = _market_interpretation(market_payload)
+    return market_payload
 
 
 def build_cot_dashboard(raw: dict[str, Any]) -> dict[str, Any]:
@@ -357,8 +548,10 @@ def build_cot_dashboard(raw: dict[str, Any]) -> dict[str, Any]:
                     "report_date": market.get("report_date"),
                     "net_pct_oi": category.get("net_pct_oi"),
                     "change_pp": category.get("change_pp"),
+                    "flow_interpretation": category.get("flow_interpretation"),
                     "percentile": category.get("percentile"),
                     "reading": category.get("reading"),
+                    "market_interpretation": market.get("market_interpretation"),
                 })
     latest_report_date = max((market.get("report_date") for market in covered if market.get("report_date")), default=None)
     return {
@@ -370,4 +563,6 @@ def build_cot_dashboard(raw: dict[str, Any]) -> dict[str, Any]:
         "mapped_count": len(CFTC_MARKETS),
         "latest_report_date": latest_report_date,
         "alerts": alerts,
+        "class_summaries": _class_summaries(markets),
+        "overall_interpretation": _overall_interpretation(markets, latest_report_date),
     }
