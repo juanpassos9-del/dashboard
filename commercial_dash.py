@@ -14,7 +14,7 @@ import unicodedata
 import pandas as pd
 import textwrap
 import requests
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from html.parser import HTMLParser
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -142,6 +142,7 @@ APP_STATE_ALLOWED_KEYS = {
     "b3_settlements",
     "calendario_economico",
     "dados_mercado",
+    "di_curve_history",
     "financial_juice_news",
     "fluxo_estrangeiro_b3",
     "manual_trades",
@@ -1019,6 +1020,34 @@ def fetch_di_futuro_cached_for_ui():
     except Exception as exc:
         print(f"[WARN] DI Futuro UI fallback unavailable: {exc}")
         return None
+
+
+def _di_curve_history_references(history, as_of: date):
+    """Select DI references without depending on a warm-cached helper module."""
+    snapshots = history.get("snapshots", []) if isinstance(history, dict) else []
+    parsed = []
+    for snapshot in snapshots if isinstance(snapshots, list) else []:
+        if not isinstance(snapshot, dict) or not isinstance(snapshot.get("contracts"), list):
+            continue
+        try:
+            snapshot_date = date.fromisoformat(str(snapshot.get("date")))
+        except (TypeError, ValueError):
+            continue
+        parsed.append((snapshot_date, snapshot))
+
+    prior_day = [snapshot for snapshot_date, snapshot in parsed if snapshot_date < as_of]
+    week_start = as_of - timedelta(days=as_of.weekday())
+    prior_week_start = week_start - timedelta(days=7)
+    prior_week_end = week_start - timedelta(days=1)
+    prior_week = [
+        snapshot for snapshot_date, snapshot in parsed
+        if prior_week_start <= snapshot_date <= prior_week_end
+    ]
+    return (
+        max(prior_day, key=lambda snapshot: str(snapshot.get("date"))) if prior_day else None,
+        max(prior_week, key=lambda snapshot: str(snapshot.get("date"))) if prior_week else None,
+    )
+
 
 def _global_market_payload_age_seconds(global_data) -> float | None:
     if not isinstance(global_data, dict):
@@ -9423,13 +9452,12 @@ def pagina_renda_fixa_br():
     st.caption("Taxas anualizadas (% a.a.) · cada ponto representa um contrato futuro DI vigente.")
     if curve_rows:
         import plotly.graph_objects as go
-        from execution.di_curve import di_curve_history_references
 
         x_values = [pd.to_datetime(item["maturity"]) for item in curve_rows]
         rates = [item["rate"] for item in curve_rows]
         local_today = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
         curve_history = fetch_app_state_cached("di_curve_history") or {}
-        previous_day_curve, previous_week_curve = di_curve_history_references(curve_history, as_of=local_today)
+        previous_day_curve, previous_week_curve = _di_curve_history_references(curve_history, as_of=local_today)
         historical_traces = []
         historical_values = []
         for history_snapshot, trace_name, color, dash_style in (
