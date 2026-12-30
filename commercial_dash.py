@@ -15315,10 +15315,10 @@ def pagina_terminal_b3():
     """Radar setorial de ações, ETFs e BDRs listados na B3."""
     from execution.terminal_b3_market_intelligence import (
         build_dre_intelligence,
-        build_fii_intelligence,
         build_graham_intelligence,
         interpret_dcf_scenario,
     )
+    from execution.terminal_b3_fii import build_fii_intelligence
     from execution.terminal_b3 import (
         ASSET_UNIVERSE,
         build_asset_strength_figure,

@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 
 from execution import terminal_b3, terminal_b3_fii as fii
-from execution.terminal_b3_market_intelligence import build_fii_intelligence
+from execution.terminal_b3_fii import build_fii_intelligence
 
 
 def _frame(values, volumes=None):

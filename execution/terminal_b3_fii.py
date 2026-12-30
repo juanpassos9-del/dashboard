@@ -175,6 +175,60 @@ def _median(values: list[float]) -> float | None:
     return float(pd.Series(values, dtype=float).median()) if values else None
 
 
+def _number(value: Any) -> float | None:
+    try:
+        parsed = float(value)
+        return parsed if math.isfinite(parsed) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def build_fii_intelligence(data: dict[str, Any] | None) -> dict[str, Any]:
+    """Describe breadth and relative strength in the covered IFIX constituents."""
+    data = data or {}
+    rows = [row for row in (data.get("rows") or []) if isinstance(row, dict)]
+    weekly = [row for row in rows if _number(row.get("return_5d")) is not None]
+    relative = [row for row in rows if _number(row.get("relative_5d")) is not None]
+    breadth = _number((data.get("breadth") or {}).get("5d"))
+    median_weekly = _number((data.get("median_return") or {}).get("5d"))
+    ifix_weekly = _number((data.get("benchmark") or {}).get("return_5d"))
+    median_relative = _number((data.get("weekly_relative") or {}).get("median_pp"))
+
+    if len(weekly) < 3:
+        headline = "Cobertura insuficiente para uma leitura ampla dos FIIs"
+        detail = f"Há {len(weekly)} fundos com retorno semanal calculável; a amostra não sustenta uma classificação de amplitude."
+    elif breadth is not None and breadth >= 60 and ifix_weekly is not None and ifix_weekly > 0:
+        headline = "Avanço semanal disseminado, com IFIX positivo"
+        detail = f"{breadth:.0f}% dos FIIs cobertos subiram em cinco pregões; retorno mediano de {median_weekly:+.2f}% e IFIX em {ifix_weekly:+.2f}%."
+    elif breadth is not None and breadth <= 40 and ifix_weekly is not None and ifix_weekly < 0:
+        headline = "Pressão semanal disseminada, com IFIX negativo"
+        detail = f"{100 - breadth:.0f}% dos FIIs cobertos caíram em cinco pregões; retorno mediano de {median_weekly:+.2f}% e IFIX em {ifix_weekly:+.2f}%."
+    elif breadth is not None and breadth >= 60 and ifix_weekly is not None and ifix_weekly <= 0:
+        headline = "Amplitude positiva sem confirmação do IFIX"
+        detail = f"A maioria dos fundos cobertos avançou ({breadth:.0f}%), mas o IFIX não acompanhou ({ifix_weekly:+.2f}%), sugerindo desempenho desigual entre componentes."
+    elif breadth is not None and breadth <= 40 and ifix_weekly is not None and ifix_weekly >= 0:
+        headline = "IFIX resiliente apesar da maioria em queda"
+        detail = f"Só {breadth:.0f}% dos fundos cobertos subiram, enquanto o IFIX marcou {ifix_weekly:+.2f}%; o índice e a amplitude estão divergentes."
+    else:
+        breadth_text = f"{breadth:.0f}%" if breadth is not None else "indisponível"
+        median_text = f"{median_weekly:+.2f}%" if median_weekly is not None else "indisponível"
+        headline = "Rotação e dispersão entre os FIIs"
+        detail = f"A amplitude semanal foi de {breadth_text} e o retorno mediano de {median_text}; a direção não foi uniforme na cesta coberta."
+
+    best_relative = sorted(relative, key=lambda row: _number(row.get("relative_5d")) or 0, reverse=True)[:3]
+    weakest_relative = sorted(relative, key=lambda row: _number(row.get("relative_5d")) or 0)[:3]
+    return {
+        "headline": headline,
+        "detail": detail,
+        "coverage": len(rows),
+        "weekly_coverage": len(weekly),
+        "median_relative_pp": median_relative,
+        "relative_leaders": best_relative,
+        "relative_laggards": weakest_relative,
+        "basis": "Retornos de fechamento ajustado e comparação com IFIX; descrição estatística da amostra, não recomendação.",
+    }
+
+
 def build_fii_report(
     frames: dict[str, pd.DataFrame],
     constituents: list[dict[str, Any]] | None,
