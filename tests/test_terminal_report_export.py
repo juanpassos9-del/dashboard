@@ -8,7 +8,19 @@ from execution.terminal_report_export import (
 
 def test_b3_pdf_contains_loaded_quants_history_and_methodology():
     sections = build_terminal_b3_export_sheets(
-        report={"rows": [{"symbol": "PETR4", "price": 35.5}], "sectors": [{"sector": "Energia", "weekly": 1.2}]},
+        report={
+            "rows": [{"symbol": "PETR4", "price": 35.5}],
+            "sectors": [{"sector": "Energia", "weekly": 1.2}],
+            "fiis": {
+                "rows": [{"symbol": "HGLG11", "return_5d": 1.5, "relative_5d": 0.8, "volatility_21d_annualized": 12.0}],
+                "benchmark": {"price": 3500, "return_5d": 0.7},
+                "coverage": {"available": 1, "universe": 1},
+                "breadth": {"5d": 100},
+                "weekly_relative": {"outperforming": 1, "median_pp": 0.8},
+                "constituent_source": "B3",
+                "quote_source": "Yahoo Finance",
+            },
+        },
         dre_screen={"rows": [{"symbol": "PETR4", "annual_history": [{"period_end": "2025-12-31", "net_income": 10}]}]},
         graham={"rows": [{"symbol": "PETR4", "graham_price": 40, "graham_discount_pct": 11.25}]},
         dcf={"rows": [{"symbol": "PETR4", "history": [{"year": 2025, "fcf_proxy": 12}], "balance_history": [{"year": 2025, "equity": 80}]}]},
@@ -16,7 +28,8 @@ def test_b3_pdf_contains_loaded_quants_history_and_methodology():
         dcf_current={"symbol": "PETR4", "scenario": {"equity_value": 100, "projections": [{"year": 2026, "fcf": 15}]}, "sensitivity": [{"Ke": 12, "value": 42}]},
     )
 
-    assert {"Cotacoes", "Screening DRE", "DRE Historico", "Graham", "CVM Fluxo", "CVM Balanco", "Quant Qualidade", "DCF Cenario", "DCF Projecoes", "DCF Sensibilidade", "Metodos e premissas"}.issubset(sections)
+    assert {"Cotacoes", "IFIX FIIs", "Quant IFIX", "FIIs Risco Liquidez", "Screening DRE", "DRE Historico", "Graham", "CVM Fluxo", "CVM Balanco", "Quant Qualidade", "DCF Cenario", "DCF Projecoes", "DCF Sensibilidade", "Metodos e premissas"}.issubset(sections)
+    assert sections["IFIX FIIs"][0]["symbol"] == "HGLG11"
     pdf = build_terminal_report_pdf(title="Terminal B3 · Relatório completo", sections=sections)
     assert pdf.startswith(b"%PDF-")
     assert pdf.rstrip().endswith(b"%%EOF")

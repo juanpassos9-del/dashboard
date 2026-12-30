@@ -60,6 +60,8 @@ def build_terminal_b3_export_sheets(
     dcf, quality, dcf_current = dcf or {}, quality or {}, dcf_current or {}
     market_rows = _records(report.get("rows"))
     sector_rows = _records(report.get("sectors"))
+    fii_data = report.get("fiis") if isinstance(report.get("fiis"), dict) else {}
+    fii_rows = _records(fii_data.get("rows"))
     dcf_rows = _records(dcf.get("rows"))
     sec_rows = _records(dre_screen.get("rows"))
     quality_rows = _records(quality.get("rows"))
@@ -80,6 +82,7 @@ def build_terminal_b3_export_sheets(
 
     coverage = [
         _coverage_row("Cotações e rotação", report, "Yahoo Finance · histórico diário ajustado"),
+        {"Conjunto": "IFIX e FIIs", "Estado": "Disponível" if fii_rows else "Não carregado / sem observações", "Registros": len(fii_rows), "Fonte": f"Carteira: {fii_data.get('constituent_source') or 'B3'} · IFIX: {fii_data.get('benchmark_source') or 'Yahoo Finance'} · FIIs: {fii_data.get('quote_source') or 'Yahoo Finance'}"},
         _coverage_row("Screening DRE", dre_screen, ", ".join(dre_screen.get("sources") or [])),
         _coverage_row("Graham e múltiplos", graham, ", ".join(graham.get("sources") or [])),
         _coverage_row("Fluxo / balanço CVM", dcf, dcf.get("source", "CVM · DFP consolidada")),
@@ -94,6 +97,7 @@ def build_terminal_b3_export_sheets(
         {"Campo": "Exercícios DRE", "Valor": dre_screen.get("as_of")},
         {"Campo": "CVM · exercício mais recente", "Valor": dcf.get("latest_full_year")},
         {"Campo": "Cobertura do universo B3", "Valor": json.dumps(report.get("coverage") or {}, ensure_ascii=False)},
+        {"Campo": "Cobertura IFIX", "Valor": json.dumps(fii_data.get("coverage") or {}, ensure_ascii=False)},
         {"Campo": "Observação", "Valor": "O arquivo reúne somente dados já carregados ou calculados nesta sessão; não dispara novas coletas."},
     ]
     sheets: dict[str, list[dict[str, Any]]] = {
@@ -104,9 +108,36 @@ def build_terminal_b3_export_sheets(
             {"Modelo": "Score de valuation", "Cálculo": "Percentis relativos: 60% diferença para Graham, 20% P/L e 20% P/VP", "Leitura": "Comparação relativa à cesta; fatores ausentes não recebem nota."},
             {"Modelo": "DCF · FCFE proxy", "Cálculo": "VP = soma[FCF_t/(1+Ke)^t] + VP[FCF_5*(1+gT)/(Ke-gT)]; valor por ação = equity/ações", "Leitura": "FCF e premissas vêm da página; fluxo e cobertura dependem dos dados CVM. É um cenário exploratório, não preço-alvo validado."},
             {"Modelo": "Qualidade fundamentalista", "Cálculo": "Percentis relativos de caixa, rentabilidade, crescimento e balanço", "Leitura": "Score comparativo, não probabilidade de retorno."},
+            {"Modelo": "Quant de FIIs", "Cálculo": "Retornos em 1/5/21/63 pregões, diferença contra IFIX, amplitude, volatilidade realizada, drawdown e proxy de giro", "Leitura": "Rankings descritivos calculados sobre fechamentos ajustados; não são recomendação. Proxy de giro não substitui volume financeiro oficial."},
         ],
         "Cotacoes": market_rows,
         "Rotacao Setorial": sector_rows,
+        "IFIX FIIs": fii_rows,
+        "Quant IFIX": [{
+            "IFIX · preço": (fii_data.get("benchmark") or {}).get("price"),
+            "IFIX · dia %": ((fii_data.get("benchmark") or {}).get("return_1d")),
+            "IFIX · 5 pregões %": ((fii_data.get("benchmark") or {}).get("return_5d")),
+            "IFIX · 21 pregões %": ((fii_data.get("benchmark") or {}).get("return_21d")),
+            "IFIX · 63 pregões %": ((fii_data.get("benchmark") or {}).get("return_63d")),
+            "FIIs cobertos": (fii_data.get("coverage") or {}).get("available"),
+            "FIIs alinhados ao IFIX": (fii_data.get("coverage") or {}).get("aligned"),
+            "Universo IFIX": (fii_data.get("coverage") or {}).get("universe"),
+            "Amplitude semanal %": (fii_data.get("breadth") or {}).get("5d"),
+            "Mediana semanal %": (fii_data.get("median_return") or {}).get("5d"),
+            "Acima do IFIX": (fii_data.get("weekly_relative") or {}).get("outperforming"),
+            "Relativo mediano · p.p.": (fii_data.get("weekly_relative") or {}).get("median_pp"),
+            "Fonte da carteira": fii_data.get("constituent_source"),
+            "Data da carteira": fii_data.get("constituent_date"),
+            "Fonte da série do IFIX": fii_data.get("benchmark_source"),
+        }] if fii_data else [],
+        "FIIs Risco Liquidez": [{
+            "Ativo": row.get("symbol"),
+            "Nome": row.get("name"),
+            "Volatilidade realizada 21d anualizada %": row.get("volatility_21d_annualized"),
+            "Drawdown maximo 63d %": row.get("max_drawdown_63d"),
+            "Proxy giro mediano 20d BRL": row.get("turnover_proxy_20d_brl"),
+            "Tendencia 20/50": row.get("trend"),
+        } for row in fii_rows],
         "Contexto Macro": macro_quotes,
         "Screening DRE": sec_rows,
         "DRE Historico": _history_records(sec_rows, "annual_history"),
@@ -206,6 +237,9 @@ _SECTION_TITLES = {
     "Metodos e premissas": "Fórmulas e premissas dos modelos",
     "Cotacoes": "Cotações e desempenho dos ativos",
     "Rotacao Setorial": "Rotação setorial",
+    "IFIX FIIs": "Desempenho e rankings dos FIIs",
+    "Quant IFIX": "Amplitude e comparação com o IFIX",
+    "FIIs Risco Liquidez": "Risco, drawdown e proxy de liquidez dos FIIs",
     "Contexto Macro": "Contexto macroeconômico",
     "Screening DRE": "Screening de resultados",
     "DRE Historico": "Histórico de resultados",

@@ -15315,6 +15315,7 @@ def pagina_terminal_b3():
     """Radar setorial de ações, ETFs e BDRs listados na B3."""
     from execution.terminal_b3_market_intelligence import (
         build_dre_intelligence,
+        build_fii_intelligence,
         build_graham_intelligence,
         interpret_dcf_scenario,
     )
@@ -16249,6 +16250,136 @@ def pagina_terminal_b3():
                         else "Força relativa ou concentração indisponível"
                     )
             st.caption("Retorno é média simples das ações classificadas no setor. Amplitude indica a parcela de ações positivas; concentração top 2 mede quanto os dois maiores ganhos representam dos ganhos positivos.")
+
+    fii_data = report.get("fiis") or {}
+    fii_rows = fii_data.get("rows") or []
+    fii_benchmark = fii_data.get("benchmark") or {}
+    fii_coverage = fii_data.get("coverage") or {}
+    fii_breadth = fii_data.get("breadth") or {}
+    fii_relative = fii_data.get("weekly_relative") or {}
+    st.markdown("### FIIs & IFIX · inteligência quantitativa")
+    st.caption(
+        f"Carteira teórica: {fii_data.get('constituent_source') or 'B3'}"
+        f"{f' · referência {fii_data.get('constituent_date')}' if fii_data.get('constituent_date') else ''}. "
+        f"IFIX: {fii_data.get('benchmark_source') or 'histórico diário'}; FIIs: {fii_data.get('quote_source') or 'Yahoo Finance · histórico ajustado'}."
+    )
+    if fii_data.get("constituent_note"):
+        st.warning(fii_data["constituent_note"])
+
+    fii_metrics = st.columns(4)
+    for column, label, key in (
+        (fii_metrics[0], "IFIX · dia", "return_1d"),
+        (fii_metrics[1], "IFIX · semana", "return_5d"),
+        (fii_metrics[2], "IFIX · mês", "return_21d"),
+        (fii_metrics[3], "IFIX · trimestre", "return_63d"),
+    ):
+        value = fii_benchmark.get(key)
+        column.metric(label, f"{value:+.2f}%" if value is not None else "—")
+    fii_metrics_2 = st.columns(3)
+    fii_metrics_2[0].metric("FIIs alinhados ao IFIX", f"{fii_coverage.get('aligned', 0)}/{fii_coverage.get('universe', 0)}")
+    breadth_week = fii_breadth.get("5d")
+    fii_metrics_2[1].metric("Alta na semana · amplitude", f"{breadth_week:.0f}%" if breadth_week is not None else "—")
+    relative_share = fii_relative.get("share_pct")
+    fii_metrics_2[2].metric(
+        "Acima do IFIX · semana",
+        f"{fii_relative.get('outperforming', 0)}/{fii_relative.get('valid', 0)}" + (f" · {relative_share:.0f}%" if relative_share is not None else ""),
+    )
+
+    fii_intelligence = build_fii_intelligence(fii_data)
+    if fii_rows:
+        st.markdown(f"**{fii_intelligence['headline']}**")
+        st.write(fii_intelligence["detail"])
+        relative_median = fii_intelligence.get("median_relative_pp")
+        if relative_median is not None:
+            st.caption(f"Retorno mediano dos FIIs vs IFIX em cinco pregões: {relative_median:+.2f} p.p. · {fii_intelligence['basis']}")
+
+        fii_period_options = {
+            "Dia": ("return_1d", "relative_1d", "1 pregão"),
+            "Semana": ("return_5d", "relative_5d", "5 pregões"),
+            "Mês": ("return_21d", "relative_21d", "21 pregões"),
+            "Trimestre": ("return_63d", "relative_63d", "63 pregões"),
+        }
+        selected_fii_period = st.radio(
+            "Janela do ranking de FIIs", list(fii_period_options), horizontal=True,
+            key="terminal_b3_fii_period",
+        )
+        fii_return_key, fii_relative_key, fii_period_label = fii_period_options[selected_fii_period]
+        fii_ranked = [row for row in fii_rows if row.get(fii_return_key) is not None]
+        fii_ranked_desc = sorted(fii_ranked, key=lambda row: row[fii_return_key], reverse=True)
+        fii_ranked_asc = list(reversed(fii_ranked_desc))
+
+        if fii_ranked:
+            import plotly.graph_objects as go
+
+            chart_rows = []
+            for row in fii_ranked_desc[:5] + fii_ranked_asc[:5]:
+                if row not in chart_rows:
+                    chart_rows.append(row)
+            chart_rows = list(reversed(chart_rows))
+            chart = go.Figure(go.Bar(
+                x=[row[fii_return_key] for row in chart_rows],
+                y=[row["symbol"] for row in chart_rows],
+                orientation="h",
+                marker_color=["#28c58b" if row[fii_return_key] >= 0 else "#ef5b67" for row in chart_rows],
+                customdata=[[
+                    row.get("name", row["symbol"]),
+                    f"{row[fii_relative_key]:+.2f} p.p." if row.get(fii_relative_key) is not None else "—",
+                    f"{row['weight_pct']:.3f}%" if row.get("weight_pct") is not None else "—",
+                ] for row in chart_rows],
+                hovertemplate=(
+                    "<b>%{customdata[0]}</b><br>Variação: %{x:+.2f}%<br>vs IFIX: %{customdata[1]}"
+                    "<br>Peso no IFIX: %{customdata[2]}<extra></extra>"
+                ),
+            ))
+            chart.update_layout(
+                template="plotly_dark", title=f"Maiores altas e quedas · {fii_period_label}",
+                height=max(330, min(500, 42 * len(chart_rows) + 105)),
+                paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="#0B1220",
+                margin={"l": 20, "r": 20, "t": 55, "b": 25},
+                xaxis_title="Variação do fechamento ajustado (%)", yaxis_title="",
+                showlegend=False,
+            )
+            chart.add_vline(x=0, line_color="#8491a3", line_width=1)
+            st.plotly_chart(chart, use_container_width=True, config={"displaylogo": False, "responsive": True}, key="terminal_b3_fii_rank_chart")
+
+            def _fii_rank_table(rows):
+                return pd.DataFrame([{
+                    "Fundo": row["symbol"],
+                    "Nome": row.get("name") or row["symbol"],
+                    "Variação": f"{row[fii_return_key]:+.2f}%",
+                    "vs IFIX": f"{row[fii_relative_key]:+.2f} p.p." if row.get(fii_relative_key) is not None else "—",
+                    "Peso IFIX": f"{row['weight_pct']:.3f}%" if row.get("weight_pct") is not None else "—",
+                    "Fechamento": f"R$ {row['price']:.2f}",
+                    "Data": row.get("date") or "—",
+                } for row in rows])
+
+            rank_cols = st.columns(2)
+            with rank_cols[0]:
+                st.markdown(f"**Maiores altas · {selected_fii_period.lower()}**")
+                st.dataframe(_fii_rank_table(fii_ranked_desc[:10]), hide_index=True, use_container_width=True)
+            with rank_cols[1]:
+                st.markdown(f"**Maiores quedas · {selected_fii_period.lower()}**")
+                st.dataframe(_fii_rank_table(fii_ranked_asc[:10]), hide_index=True, use_container_width=True)
+
+        with st.expander("Risco, tendência e proxy de liquidez", expanded=False):
+            risk_rows = [row for row in fii_rows if row.get("volatility_21d_annualized") is not None]
+            risk_rows.sort(key=lambda row: row.get("turnover_proxy_20d_brl") or 0, reverse=True)
+            risk_table = [{
+                "Fundo": row["symbol"],
+                "Volatilidade realizada · 21d anualizada": f"{row['volatility_21d_annualized']:.1f}%",
+                "Drawdown máx. · 63d": f"{row['max_drawdown_63d']:.2f}%" if row.get("max_drawdown_63d") is not None else "—",
+                "Proxy mediano de giro · 20d": f"R$ {row['turnover_proxy_20d_brl']:,.0f}" if row.get("turnover_proxy_20d_brl") is not None else "—",
+                "Tendência 20/50": row.get("trend") or "—",
+            } for row in risk_rows]
+            if risk_table:
+                st.dataframe(pd.DataFrame(risk_table), hide_index=True, use_container_width=True)
+            else:
+                st.info("Histórico suficiente para métricas de risco ainda não disponível.")
+            st.caption("Volatilidade realizada é calculada sobre retornos diários; drawdown mede a queda desde o maior fechamento dos últimos 63 pregões. Giro = preço ajustado × quantidade negociada, mediana de 20 sessões: proxy aproximado, não volume financeiro oficial.")
+    else:
+        st.info("A carteira do IFIX foi identificada, mas não há histórico diário suficiente dos componentes nesta coleta.")
+    if fii_coverage.get("aligned", 0) < fii_coverage.get("universe", 0):
+        st.caption("Rankings e força relativa usam apenas FIIs com fechamento na mesma data-base do IFIX; dados ausentes ou desalinhados não são estimados.")
 
     st.markdown("### Destaques por ativo")
     filter_cols = st.columns(2)

@@ -11,6 +11,7 @@ import requests
 import yfinance as yf
 
 from execution.fundamental_quality_quant import build_fundamental_quality_screen
+from execution.terminal_b3_fii import build_fii_report, fetch_ifix_constituents, fetch_ifix_history
 
 ASSET_UNIVERSE: list[dict[str, str]] = [
     {"symbol": "PETR4", "ticker": "PETR4.SA", "name": "Petrobras PN", "class": "Ação", "sector": "Petróleo e gás"},
@@ -54,11 +55,18 @@ ASSET_UNIVERSE: list[dict[str, str]] = [
     {"symbol": "AMZO34", "ticker": "AMZO34.SA", "name": "Amazon BDR", "class": "BDR", "sector": "Consumo global"},
 ]
 BENCHMARK_TICKER = "BOVA11.SA"
+IFIX_TICKER = "IFIX.SA"
 
 
 def download_terminal_b3_history() -> dict[str, Any]:
     """Download adjusted daily bars in small batches, preserving partial coverage."""
-    tickers = sorted({item["ticker"] for item in ASSET_UNIVERSE} | {BENCHMARK_TICKER})
+    constituents = fetch_ifix_constituents()
+    fii_universe = constituents.get("rows") or []
+    tickers = sorted(
+        {item["ticker"] for item in ASSET_UNIVERSE}
+        | {item["ticker"] for item in fii_universe}
+        | {BENCHMARK_TICKER, IFIX_TICKER}
+    )
     frames: dict[str, pd.DataFrame] = {}
     errors: list[str] = []
     for start in range(0, len(tickers), 8):
@@ -83,6 +91,20 @@ def download_terminal_b3_history() -> dict[str, Any]:
             except (KeyError, TypeError, ValueError):
                 continue
     report = build_terminal_b3_report(frames)
+    ifix_history = fetch_ifix_history()
+    benchmark_source = "Yahoo Finance · histórico diário"
+    if not ifix_history.empty:
+        frames[IFIX_TICKER] = ifix_history
+        benchmark_source = "B3 · histórico diário oficial do IFIX"
+    report["fiis"] = build_fii_report(
+        frames,
+        fii_universe,
+        ifix_ticker=IFIX_TICKER,
+        constituent_source=constituents.get("source"),
+        constituent_date=constituents.get("date"),
+        constituent_note=constituents.get("note"),
+        benchmark_source=benchmark_source,
+    )
     report["errors"] = errors[-8:]
     return report
 
