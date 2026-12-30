@@ -14481,6 +14481,156 @@ def pagina_resumo():
             )
     with di_koyfin_col:
         render_koyfin_terminal_trading_embed(title="Curva de juros brasileira · Koyfin", height=670)
+
+    from execution.renda_fixa_br import build_di_curve_rows
+
+    st.markdown("### Curva DI em 3D · comparação histórica")
+    di_comparison_rows = build_di_curve_rows(di_summary["contracts"], as_of=today)
+    di_history = fetch_app_state_cached("di_curve_history") or {}
+    previous_day_curve, previous_week_curve = _di_curve_history_references(di_history, as_of=today)
+    if not di_comparison_rows:
+        st.info("A curva DI comparativa ainda não está disponível no snapshot compartilhado.")
+    else:
+        import plotly.graph_objects as go
+
+        di_comparison_figure = go.Figure()
+        di_current_x = [
+            max((pd.to_datetime(item["maturity"]).date() - today).days, 0) / 365.25
+            for item in di_comparison_rows
+        ]
+        di_current_rates = [float(item["rate"]) for item in di_comparison_rows]
+        di_history_trace_names = []
+        di_history_traces = []
+        di_historical_rates = []
+        for history_snapshot, trace_name, color, line_dash in (
+            (previous_day_curve, "Pregão anterior", "#58B8FF", "dash"),
+            (previous_week_curve, "Semana anterior", "#FFB84D", "dot"),
+        ):
+            if not history_snapshot:
+                continue
+            history_contracts = history_snapshot.get("contracts") or []
+            if not isinstance(history_contracts, list):
+                continue
+            saved_contracts = {}
+            for item in history_contracts:
+                if not isinstance(item, dict) or not item.get("symbol"):
+                    continue
+                try:
+                    saved_rate = float(item.get("rate"))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if math.isfinite(saved_rate):
+                    saved_contracts[str(item["symbol"])] = {**item, "rate": saved_rate}
+            aligned = [
+                (current, saved_contracts[str(current["symbol"])])
+                for current in di_comparison_rows
+                if str(current["symbol"]) in saved_contracts
+            ]
+            if not aligned:
+                continue
+            saved_rates = [float(saved["rate"]) for _, saved in aligned]
+            di_historical_rates.extend(saved_rates)
+            di_history_trace_names.append((trace_name, len(aligned)))
+            di_history_traces.append(go.Scatter3d(
+                x=[max((pd.to_datetime(current["maturity"]).date() - today).days, 0) / 365.25 for current, _ in aligned],
+                y=[1 if trace_name == "Pregão anterior" else 2] * len(aligned),
+                z=saved_rates,
+                mode="lines+markers",
+                name=trace_name,
+                line={"color": color, "width": 5, "dash": line_dash},
+                marker={"color": color, "size": 4},
+                customdata=[[
+                    current["symbol"],
+                    (float(current["rate"]) - float(saved["rate"])) * 100,
+                    saved.get("source_timestamp") or "sem horário informado",
+                ] for current, saved in aligned],
+                hovertemplate=(
+                    "<b>%{customdata[0]}</b><br>Prazo %{x:.2f} anos"
+                    "<br>Taxa histórica %{z:.3f}% a.a."
+                    "<br>Diferença para atual %{customdata[1]:+.1f} bps"
+                    "<br>Último negócio registrado %{customdata[2]}<extra>%{fullData.name}</extra>"
+                ),
+            ))
+
+        range_values = di_current_rates + di_historical_rates
+        tick_indices = list(range(0, len(di_comparison_rows), max(1, len(di_comparison_rows) // 8)))
+        di_comparison_figure.add_trace(go.Scatter3d(
+            x=di_current_x,
+            y=[0] * len(di_current_rates),
+            z=di_current_rates,
+            mode="lines+markers",
+            name="Atual",
+            line={"color": "#48D2AB", "width": 3},
+            marker={"color": "#48D2AB", "size": 5},
+            customdata=[[item["symbol"], item["last_trade"]] for item in di_comparison_rows],
+            hovertemplate=(
+                "<b>%{customdata[0]}</b><br>Prazo %{x:.2f} anos"
+                "<br>Taxa %{z:.3f}% a.a.<br>Último negócio %{customdata[1]}<extra>Atual</extra>"
+            ),
+        ))
+        for trace in di_history_traces:
+            di_comparison_figure.add_trace(trace)
+        all_rates = range_values
+        snapshot_planes = [(0, "Atual")]
+        if "Pregão anterior" in {name for name, _ in di_history_trace_names}:
+            snapshot_planes.append((1, "Pregão anterior"))
+        if "Semana anterior" in {name for name, _ in di_history_trace_names}:
+            snapshot_planes.append((2, "Semana anterior"))
+        di_comparison_figure.update_layout(
+            height=560,
+            margin={"l": 0, "r": 0, "t": 34, "b": 0},
+            paper_bgcolor="rgba(0,0,0,0)",
+            font={"color": "#CBD5E1", "family": "Arial, sans-serif", "size": 11},
+            showlegend=True,
+            legend={"orientation": "h", "y": 1.04, "x": 0},
+            uirevision="resumo-di-curve-comparison-3d-v1",
+            scene={
+                "xaxis": {
+                    "title": "Prazo até vencimento",
+                    "tickmode": "array",
+                    "tickvals": [di_current_x[index] for index in tick_indices],
+                    "ticktext": [di_comparison_rows[index]["label"] for index in tick_indices],
+                    "showgrid": True,
+                    "gridcolor": "#263442",
+                    "zeroline": False,
+                },
+                "yaxis": {
+                    "title": "Referência",
+                    "tickmode": "array",
+                    "tickvals": [plane for plane, _ in snapshot_planes],
+                    "ticktext": [label for _, label in snapshot_planes],
+                    "showgrid": True,
+                    "gridcolor": "#263442",
+                },
+                "zaxis": {
+                    "title": "Taxa DI (% a.a.)",
+                    "range": [min(all_rates) - 0.2, max(all_rates) + 0.2],
+                    "ticksuffix": "%",
+                    "showgrid": True,
+                    "gridcolor": "#263442",
+                },
+                "bgcolor": "rgba(0,0,0,0)",
+                "aspectratio": {"x": 1.55, "y": 0.9, "z": 0.85},
+                "camera": {"eye": {"x": 1.7, "y": 1.6, "z": 1.15}},
+            },
+        )
+        st.plotly_chart(
+            di_comparison_figure,
+            use_container_width=True,
+            config={"displayModeBar": True, "displaylogo": False, "responsive": True, "scrollZoom": True},
+            key="resumo_di_curve_comparison_3d",
+        )
+        if di_history_trace_names:
+            counts = " · ".join(f"{name}: {count} contratos" for name, count in di_history_trace_names)
+            di_metadata = (global_data.get("metadata") or {}).get("di_futuro_br") or {}
+            st.caption(f"Snapshot atual: {di_metadata.get('updated_at', 'horário não informado')} · {counts}")
+        plotted_names = {name for name, _ in di_history_trace_names}
+        missing_periods = [name for name in ("Pregão anterior", "Semana anterior") if name not in plotted_names]
+        if missing_periods:
+            st.info(
+                "Histórico comparável ainda sendo formado para " + " e ".join(missing_periods)
+                + ". As curvas usam somente snapshots reais com vencimentos coincidentes."
+            )
     render_resumo_di_curve_intelligence()
 
     _render_resumo_executive_summary(
