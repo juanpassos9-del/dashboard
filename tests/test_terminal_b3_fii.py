@@ -1,3 +1,7 @@
+import io
+import zipfile
+from datetime import date
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -157,3 +161,103 @@ def test_fii_intelligence_explains_breadth_and_relative_strength():
     assert result["headline"] == "Avanço semanal disseminado, com IFIX positivo"
     assert result["relative_leaders"][0]["symbol"] == "AAA11"
     assert result["relative_laggards"][0]["symbol"] == "CCC11"
+
+
+def _cvm_monthly_fixture(month_count=13):
+    periods = pd.period_range("2025-01", periods=month_count, freq="M")
+    complement = [{
+        "CNPJ_Fundo_Classe": "12.345.678/0001-90",
+        "Data_Referencia": period.start_time.strftime("%Y-%m-%d"),
+        "Versao": "1",
+        "Valor_Patrimonial_Cotas": "100.0",
+        "Percentual_Dividend_Yield_Mes": "0.01",
+    } for period in periods]
+    general = [{
+        "CNPJ_Fundo_Classe": "12.345.678/0001-90",
+        "Data_Referencia": period.start_time.strftime("%Y-%m-%d"),
+        "Versao": "1",
+        "Data_Entrega": "2026-02-05",
+    } for period in periods]
+    return complement, general
+
+
+def test_fii_cvm_monthly_yield_reconstructs_distribution_and_market_yield():
+    complement, general = _cvm_monthly_fixture()
+    fundamental = fii.build_fii_fundamental_rows([{
+        "ticker": "TEST11", "cnpj": "12.345.678/0001-90", "classe": "fii", "setor": "Papel",
+    }], complement, general)[0]
+    result = fii.build_fii_valuation_screen({
+        "universe_rows": [{"symbol": "TEST11", "ticker": "TEST11.SA", "name": "Teste", "sector": "Papel"}],
+        "rows": [{"symbol": "TEST11", "price": 80.0, "date": "2026-02-09", "turnover_proxy_20d_brl": 250_000}],
+    }, {"rows": [fundamental], "status": "ok"}, as_of=date(2026, 2, 10))
+
+    row = result["rows"][0]
+    assert fundamental["distribution_12m_per_share"] == pytest.approx(12.0)
+    assert row["pvp"] == pytest.approx(0.8)
+    assert row["dy_12m_market_pct"] == pytest.approx(15.0)
+    assert row["eligible"] is True
+    assert row["screening"] == "Atende aos filtros"
+
+
+def test_fii_screen_marks_incomplete_ttm_as_review_not_candidate():
+    complement, general = _cvm_monthly_fixture(month_count=12)
+    fundamental = fii.build_fii_fundamental_rows([{
+        "ticker": "TEST11", "cnpj": "12.345.678/0001-90", "classe": "fii",
+    }], complement, general)[0]
+    result = fii.build_fii_valuation_screen({
+        "universe_rows": [{"symbol": "TEST11", "ticker": "TEST11.SA"}],
+        "rows": [{"symbol": "TEST11", "price": 80.0, "turnover_proxy_20d_brl": 250_000}],
+    }, {"rows": [fundamental]}, as_of=date(2026, 2, 10))
+
+    assert fundamental["distribution_12m_complete"] is False
+    assert result["rows"][0]["eligible"] is False
+    assert result["rows"][0]["screening"] == "Revisar dados"
+
+
+def test_fii_screen_marks_old_cvm_submission_for_review():
+    complement, general = _cvm_monthly_fixture()
+    fundamental = fii.build_fii_fundamental_rows([{
+        "ticker": "TEST11", "cnpj": "12.345.678/0001-90", "classe": "fii",
+    }], complement, general)[0]
+    report = {
+        "universe_rows": [{"symbol": "TEST11", "ticker": "TEST11.SA"}],
+        "rows": [{"symbol": "TEST11", "price": 80.0, "turnover_proxy_20d_brl": 250_000}],
+    }
+
+    result = fii.build_fii_valuation_screen(
+        report, {"rows": [fundamental]}, as_of=date(2026, 6, 1),
+    )
+
+    assert result["rows"][0]["data_quality"] == "Informe CVM antigo (116 dias)"
+    assert result["rows"][0]["eligible"] is False
+
+
+def test_fetch_fii_fundamentals_reads_public_cvm_archives(monkeypatch):
+    complement, general = _cvm_monthly_fixture()
+    complement_csv = pd.DataFrame(complement).to_csv(index=False, sep=";").encode()
+    general_csv = pd.DataFrame(general).to_csv(index=False, sep=";").encode()
+    archive_buffer = io.BytesIO()
+    with zipfile.ZipFile(archive_buffer, "w") as archive:
+        archive.writestr("inf_mensal_fii_complemento_2026.csv", complement_csv)
+        archive.writestr("inf_mensal_fii_geral_2026.csv", general_csv)
+    archive_bytes = archive_buffer.getvalue()
+
+    class Response:
+        def __init__(self, content):
+            self.content = content
+
+        def raise_for_status(self):
+            return None
+
+    def fake_get(url, **kwargs):
+        if url == fii.FII_CROSSWALK_URL:
+            return Response(b"ticker,nome,cnpj,classe,setor\nTEST11,Teste,12.345.678/0001-90,fii,Papel\n")
+        return Response(archive_bytes)
+
+    monkeypatch.setattr(fii.requests, "get", fake_get)
+    result = fii.fetch_fii_fundamentals([2026])
+
+    assert result["status"] == "ok"
+    assert result["loaded_years"] == [2026]
+    assert result["rows"][0]["symbol"] == "TEST11"
+    assert result["rows"][0]["distribution_12m_complete"] is True

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import math
 import re
-from datetime import datetime
+import zipfile
+from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -16,6 +18,9 @@ import requests
 IFIX_TICKER = "IFIX.SA"
 IFIX_PORTFOLIO_URL = "https://sistemaswebb3-listados.b3.com.br/indexProxy/indexCall/GetPortfolioDay/{}"
 IFIX_HISTORY_URL = "https://sistemaswebb3-listados.b3.com.br/indexStatisticsProxy/IndexCall/GetPortfolioDay/{}"
+CVM_FII_ARCHIVE_URL = "https://dados.cvm.gov.br/dados/FII/DOC/INF_MENSAL/DADOS/inf_mensal_fii_{}.zip"
+FII_CROSSWALK_URL = "https://developers.lummios.com.br/dados/universo-ativos.csv"
+FII_MAX_REPORT_AGE_DAYS = 75
 
 # Used only when the public B3 portfolio endpoint is unavailable. The live
 # portfolio remains the preferred universe and is refreshed with the quote data.
@@ -183,6 +188,278 @@ def _number(value: Any) -> float | None:
         return None
 
 
+def _column(frame: pd.DataFrame, *names: str) -> str | None:
+    lookup = {str(name).strip().lower(): name for name in frame.columns}
+    return next((lookup[name.lower()] for name in names if name.lower() in lookup), None)
+
+
+def _cnpj_digits(value: Any) -> str:
+    return re.sub(r"\D", "", str(value or ""))
+
+
+def build_fii_fundamental_rows(
+    crosswalk_rows: list[dict[str, Any]],
+    complement_rows: list[dict[str, Any]],
+    general_rows: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Build monthly NAV and trailing distributions from structured CVM reports."""
+    crosswalk = pd.DataFrame(crosswalk_rows or [])
+    complement = pd.DataFrame(complement_rows or [])
+    general = pd.DataFrame(general_rows or [])
+    if crosswalk.empty or complement.empty:
+        return []
+
+    ticker_col = _column(crosswalk, "ticker")
+    cnpj_col = _column(crosswalk, "cnpj")
+    if not ticker_col or not cnpj_col:
+        return []
+    cvm_cnpj_col = _column(complement, "CNPJ_Fundo_Classe", "CNPJ_CIA", "CNPJ_Fundo")
+    ref_col = _column(complement, "Data_Referencia", "DT_REFER")
+    version_col = _column(complement, "Versao", "VERSAO")
+    nav_col = _column(complement, "Valor_Patrimonial_Cotas", "VL_PATRIM_COTA")
+    dy_col = _column(complement, "Percentual_Dividend_Yield_Mes", "PCT_DIVIDEND_YIELD_MES")
+    if not all((cvm_cnpj_col, ref_col, nav_col, dy_col)):
+        return []
+
+    normalized = complement.copy()
+    normalized["_cnpj"] = normalized[cvm_cnpj_col].map(_cnpj_digits)
+    normalized["_ref"] = pd.to_datetime(normalized[ref_col], errors="coerce").dt.to_period("M")
+    normalized["_version"] = pd.to_numeric(normalized[version_col], errors="coerce").fillna(0) if version_col else 0
+    normalized["_nav"] = pd.to_numeric(normalized[nav_col], errors="coerce")
+    normalized["_dy"] = pd.to_numeric(normalized[dy_col], errors="coerce")
+    normalized = normalized.dropna(subset=["_ref"])
+    normalized = normalized.sort_values(["_cnpj", "_ref", "_version"])
+    normalized = normalized.drop_duplicates(["_cnpj", "_ref"], keep="last")
+
+    submissions: dict[tuple[str, pd.Period], str] = {}
+    if not general.empty:
+        general_cnpj = _column(general, "CNPJ_Fundo_Classe", "CNPJ_CIA", "CNPJ_Fundo")
+        general_ref = _column(general, "Data_Referencia", "DT_REFER")
+        delivery_col = _column(general, "Data_Entrega", "DT_RECEB")
+        general_version = _column(general, "Versao", "VERSAO")
+        if general_cnpj and general_ref and delivery_col:
+            g = general.copy()
+            g["_cnpj"] = g[general_cnpj].map(_cnpj_digits)
+            g["_ref"] = pd.to_datetime(g[general_ref], errors="coerce").dt.to_period("M")
+            g["_delivery"] = pd.to_datetime(g[delivery_col], errors="coerce")
+            g["_version"] = pd.to_numeric(g[general_version], errors="coerce").fillna(0) if general_version else 0
+            g = g.dropna(subset=["_ref", "_delivery"]).sort_values(["_cnpj", "_ref", "_version", "_delivery"])
+            for row in g.drop_duplicates(["_cnpj", "_ref"], keep="last").to_dict("records"):
+                submissions[(row["_cnpj"], row["_ref"])] = row["_delivery"].date().isoformat()
+
+    by_cnpj: dict[str, list[dict[str, Any]]] = {}
+    for row in normalized.to_dict("records"):
+        by_cnpj.setdefault(row["_cnpj"], []).append(row)
+
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for mapping in crosswalk.to_dict("records"):
+        symbol = str(mapping.get(ticker_col) or "").strip().upper()
+        cnpj = _cnpj_digits(mapping.get(cnpj_col))
+        if not symbol or not cnpj or symbol in seen:
+            continue
+        seen.add(symbol)
+        history = by_cnpj.get(cnpj, [])
+        if not history:
+            continue
+        history_by_month = {row["_ref"]: row for row in history}
+        latest_report = max(history_by_month)
+        nav_records = [row for row in history if _number(row.get("_nav")) is not None and float(row["_nav"]) > 0]
+        latest_nav_record = max(nav_records, key=lambda row: row["_ref"]) if nav_records else None
+
+        months = [latest_report - offset for offset in range(11, -1, -1)]
+        cash_distributions: list[float] = []
+        valid_months = 0
+        for month in months:
+            current = history_by_month.get(month)
+            previous = history_by_month.get(month - 1)
+            current_dy = _number(current.get("_dy")) if current else None
+            previous_nav = _number(previous.get("_nav")) if previous else None
+            if current_dy is None or previous_nav is None or previous_nav <= 0:
+                continue
+            # CVM publishes monthly yield as a fraction of the prior month's NAV.
+            cash_distributions.append(current_dy * previous_nav)
+            valid_months += 1
+
+        latest_report_row = history_by_month[latest_report]
+        latest_nav = _number(latest_nav_record.get("_nav")) if latest_nav_record else None
+        latest_month_dy = _number(latest_report_row.get("_dy"))
+        result.append({
+            "symbol": symbol,
+            "cnpj": cnpj,
+            "segment": str(mapping.get("setor") or "").strip() or None,
+            "name": str(mapping.get("nome") or "").strip() or symbol,
+            "nav_per_share": latest_nav,
+            "nav_reference_month": str(latest_nav_record["_ref"]) if latest_nav_record else None,
+            "report_reference_month": str(latest_report),
+            "report_submission_date": submissions.get((cnpj, latest_report)),
+            "monthly_dy_pct": latest_month_dy * 100 if latest_month_dy is not None else None,
+            "distribution_12m_per_share": sum(cash_distributions) if valid_months == 12 else None,
+            "distribution_months_covered": valid_months,
+            "distribution_12m_complete": valid_months == 12,
+            "source": "CVM · Informe Mensal Estruturado",
+        })
+    return result
+
+
+def fetch_fii_fundamentals(years: list[int] | None = None) -> dict[str, Any]:
+    """Fetch public CVM FII monthly reports and a licensed ticker/CNPJ crosswalk."""
+    current_year = datetime.now(ZoneInfo("America/Sao_Paulo")).year
+    requested_years = sorted(set(years or [current_year - 1, current_year]))
+    headers = {"User-Agent": "TerminalTTS/1.0 (market-data research)"}
+    errors: list[str] = []
+    try:
+        crosswalk_response = requests.get(FII_CROSSWALK_URL, headers=headers, timeout=20)
+        crosswalk_response.raise_for_status()
+        crosswalk = pd.read_csv(io.BytesIO(crosswalk_response.content), dtype=str)
+        class_col = _column(crosswalk, "classe")
+        if class_col:
+            crosswalk = crosswalk[crosswalk[class_col].str.lower().eq("fii")]
+        crosswalk_rows = crosswalk.to_dict("records")
+    except (requests.RequestException, pd.errors.ParserError, UnicodeDecodeError, ValueError) as exc:
+        return {
+            "rows": [], "status": "error", "source": "CVM · Informe Mensal Estruturado",
+            "errors": [f"ticker/CNPJ: {type(exc).__name__}"],
+        }
+
+    complement_rows: list[dict[str, Any]] = []
+    general_rows: list[dict[str, Any]] = []
+    loaded_years: list[int] = []
+    for year in requested_years:
+        try:
+            response = requests.get(CVM_FII_ARCHIVE_URL.format(year), headers=headers, timeout=30)
+            response.raise_for_status()
+            with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+                for prefix, destination in (("complemento", complement_rows), ("geral", general_rows)):
+                    name = f"inf_mensal_fii_{prefix}_{year}.csv"
+                    if name not in archive.namelist():
+                        continue
+                    raw = archive.read(name)
+                    parsed = None
+                    for encoding in ("utf-8-sig", "latin-1"):
+                        try:
+                            parsed = pd.read_csv(io.BytesIO(raw), sep=";", dtype=str, encoding=encoding)
+                            break
+                        except UnicodeDecodeError:
+                            continue
+                    if parsed is not None:
+                        destination.extend(parsed.to_dict("records"))
+            if any(str(row.get("Data_Referencia") or row.get("DT_REFER") or "").startswith(str(year)) for row in complement_rows):
+                loaded_years.append(year)
+        except (requests.RequestException, zipfile.BadZipFile, KeyError, pd.errors.ParserError, ValueError) as exc:
+            errors.append(f"CVM {year}: {type(exc).__name__}")
+
+    rows = build_fii_fundamental_rows(crosswalk_rows, complement_rows, general_rows)
+    status = "ok" if rows and len(loaded_years) == len(requested_years) and not errors else "partial" if rows else "error"
+    return {
+        "rows": rows,
+        "status": status,
+        "source": "CVM · Informe Mensal Estruturado",
+        "crosswalk_source": "Lummios · universo ticker/CNPJ (CC BY 4.0)",
+        "loaded_years": loaded_years,
+        "errors": errors,
+        "fetched_at": datetime.now(ZoneInfo("America/Sao_Paulo")).isoformat(),
+    }
+
+
+def build_fii_valuation_screen(
+    fii_report: dict[str, Any] | None,
+    fundamentals: dict[str, Any] | None,
+    *,
+    pvp_limit: float = 1.0,
+    dy_min_pct: float = 14.0,
+    min_turnover_brl: float = 0.0,
+    as_of: date | None = None,
+) -> dict[str, Any]:
+    """Join market prices with CVM NAV/distributions and apply transparent filters."""
+    fii_report = fii_report or {}
+    fundamentals = fundamentals or {}
+    as_of = as_of or datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+    universe = fii_report.get("universe_rows") or fii_report.get("rows") or []
+    market_by_symbol = {str(row.get("symbol") or "").upper(): row for row in fii_report.get("rows") or []}
+    fundamental_by_symbol = {str(row.get("symbol") or "").upper(): row for row in fundamentals.get("rows") or []}
+    rows: list[dict[str, Any]] = []
+    for asset in universe:
+        symbol = str(asset.get("symbol") or "").upper()
+        market = market_by_symbol.get(symbol, {})
+        fundamental = fundamental_by_symbol.get(symbol, {})
+        price = _number(market.get("price"))
+        nav = _number(fundamental.get("nav_per_share"))
+        pvp = price / nav if price is not None and nav is not None and nav > 0 else None
+        distribution = _number(fundamental.get("distribution_12m_per_share"))
+        dy_12m = distribution / price * 100 if distribution is not None and price is not None and price > 0 else None
+        turnover = _number(market.get("turnover_proxy_20d_brl"))
+        submission = pd.to_datetime(fundamental.get("report_submission_date"), errors="coerce")
+        age_days = (as_of - submission.date()).days if not pd.isna(submission) else None
+        ttm_complete = bool(fundamental.get("distribution_12m_complete"))
+        pvp_pass = pvp is not None and pvp < pvp_limit
+        dy_pass = dy_12m is not None and dy_12m >= dy_min_pct
+        liquidity_pass = min_turnover_brl <= 0 or (turnover is not None and turnover >= min_turnover_brl)
+        if nav is None:
+            data_quality = "VPA indisponível"
+        elif not ttm_complete:
+            data_quality = f"Série de rendimentos incompleta ({int(fundamental.get('distribution_months_covered') or 0)}/12)"
+        elif age_days is None:
+            data_quality = "Data de entrega CVM indisponível"
+        elif age_days > FII_MAX_REPORT_AGE_DAYS:
+            data_quality = f"Informe CVM antigo ({age_days} dias)"
+        elif price is None:
+            data_quality = "Cotação indisponível"
+        else:
+            data_quality = "Dados suficientes"
+
+        eligible = data_quality == "Dados suficientes" and pvp_pass and dy_pass and liquidity_pass
+        if eligible:
+            screening = "Atende aos filtros"
+        elif data_quality != "Dados suficientes":
+            screening = "Revisar dados"
+        else:
+            failed = []
+            if not pvp_pass:
+                failed.append(f"P/VP ≥ {pvp_limit:.2f}" if pvp is not None else "P/VP indisponível")
+            if not dy_pass:
+                failed.append(f"DY < {dy_min_pct:.1f}%" if dy_12m is not None else "DY 12m indisponível")
+            if not liquidity_pass:
+                failed.append("liquidez abaixo do filtro")
+            screening = "Não atende: " + ", ".join(failed)
+
+        rows.append({
+            **asset,
+            "price": price,
+            "price_date": market.get("date"),
+            "nav_per_share": nav,
+            "nav_reference_month": fundamental.get("nav_reference_month"),
+            "report_reference_month": fundamental.get("report_reference_month"),
+            "report_submission_date": fundamental.get("report_submission_date"),
+            "report_age_days": age_days,
+            "pvp": pvp,
+            "dy_12m_market_pct": dy_12m,
+            "distribution_months_covered": int(fundamental.get("distribution_months_covered") or 0),
+            "turnover_proxy_20d_brl": turnover,
+            "data_quality": data_quality,
+            "pvp_pass": pvp_pass,
+            "dy_pass": dy_pass,
+            "eligible": eligible,
+            "screening": screening,
+        })
+    return {
+        "rows": rows,
+        "coverage": {
+            "universe": len(universe),
+            "nav": sum(row.get("nav_per_share") is not None for row in rows),
+            "complete_dy_12m": sum(row.get("distribution_months_covered") == 12 for row in rows),
+            "eligible": sum(bool(row.get("eligible")) for row in rows),
+        },
+        "source": fundamentals.get("source") or "CVM indisponível",
+        "crosswalk_source": fundamentals.get("crosswalk_source"),
+        "status": fundamentals.get("status") or "unavailable",
+        "errors": fundamentals.get("errors") or [],
+        "pvp_limit": pvp_limit,
+        "dy_min_pct": dy_min_pct,
+        "min_turnover_brl": min_turnover_brl,
+    }
+
+
 def build_fii_intelligence(data: dict[str, Any] | None) -> dict[str, Any]:
     """Describe breadth and relative strength in the covered IFIX constituents."""
     data = data or {}
@@ -312,6 +589,7 @@ def build_fii_report(
     outperforming = sum(value > 0 for value in weekly_relative)
     return {
         "rows": rows,
+        "universe_rows": list(constituents or []),
         "benchmark": {
             "symbol": "IFIX",
             "ticker": ifix_ticker,

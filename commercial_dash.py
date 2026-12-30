@@ -11832,6 +11832,13 @@ def _fetch_terminal_b3_report_cached():
     return download_terminal_b3_history()
 
 
+@st.cache_data(ttl=43200, show_spinner=False)
+def _fetch_terminal_b3_fii_fundamentals_cached():
+    from execution.terminal_b3_fii import fetch_fii_fundamentals
+
+    return fetch_fii_fundamentals()
+
+
 @st.cache_data(ttl=1200, show_spinner=False)
 def _fetch_terminal_us_report_cached():
     from execution.terminal_us import download_terminal_us_history
@@ -15318,7 +15325,7 @@ def pagina_terminal_b3():
         build_graham_intelligence,
         interpret_dcf_scenario,
     )
-    from execution.terminal_b3_fii import build_fii_intelligence
+    from execution.terminal_b3_fii import build_fii_intelligence, build_fii_valuation_screen
     from execution.terminal_b3 import (
         ASSET_UNIVERSE,
         build_asset_strength_figure,
@@ -15338,6 +15345,7 @@ def pagina_terminal_b3():
 
     if refresh:
         _fetch_terminal_b3_report_cached.clear()
+        _fetch_terminal_b3_fii_fundamentals_cached.clear()
     report = st.session_state.get("terminal_b3_report")
     if refresh or report is None:
         with st.spinner("Carregando histórico diário dos ativos da B3..."):
@@ -16380,6 +16388,100 @@ def pagina_terminal_b3():
         st.info("A carteira do IFIX foi identificada, mas não há histórico diário suficiente dos componentes nesta coleta.")
     if fii_coverage.get("aligned", 0) < fii_coverage.get("universe", 0):
         st.caption("Rankings e força relativa usam apenas FIIs com fechamento na mesma data-base do IFIX; dados ausentes ou desalinhados não são estimados.")
+
+    with st.container(border=True):
+        st.markdown("#### Screening fundamentalista · desconto e renda")
+        st.caption("Cruza fechamento diário ajustado do Yahoo Finance com VPA e rendimentos mensais da CVM; preço não é cotação ao vivo.")
+        try:
+            with st.spinner("Lendo os informes estruturados de FIIs da CVM..."):
+                fii_fundamentals = _fetch_terminal_b3_fii_fundamentals_cached()
+        except Exception as exc:
+            fii_fundamentals = {"rows": [], "status": "error", "errors": [type(exc).__name__]}
+
+        threshold_cols = st.columns(3)
+        pvp_limit = threshold_cols[0].number_input(
+            "P/VP máximo", min_value=0.10, max_value=3.00, value=1.00, step=0.05,
+            format="%.2f", key="terminal_b3_fii_pvp_limit",
+        )
+        dy_min_pct = threshold_cols[1].number_input(
+            "DY mínimo · últimos 12 meses (%)", min_value=0.0, max_value=100.0,
+            value=14.0, step=1.0, format="%.1f", key="terminal_b3_fii_dy_min",
+        )
+        min_turnover = threshold_cols[2].number_input(
+            "Giro mediano mínimo · 20 pregões (R$)", min_value=0.0, value=0.0,
+            step=100000.0, format="%.0f", key="terminal_b3_fii_min_turnover",
+            help="Zero desativa o filtro de liquidez. O giro é uma proxy calculada com preço e volume diário.",
+        )
+        fii_value_screen = build_fii_valuation_screen(
+            fii_data, fii_fundamentals, pvp_limit=pvp_limit,
+            dy_min_pct=dy_min_pct, min_turnover_brl=min_turnover,
+        )
+        value_rows = fii_value_screen.get("rows") or []
+        value_coverage = fii_value_screen.get("coverage") or {}
+
+        if fii_value_screen.get("status") in {"error", "partial"}:
+            st.warning("A base fundamentalista da CVM carregou parcialmente ou está indisponível. O screener continua sem preencher dados ausentes.")
+            if fii_value_screen.get("errors"):
+                st.caption("Falha identificada: " + ", ".join(map(str, fii_value_screen["errors"])))
+
+        coverage_cols = st.columns(4)
+        coverage_cols[0].metric("VPA disponível", f"{value_coverage.get('nav', 0)}/{value_coverage.get('universe', 0)}")
+        coverage_cols[1].metric("DY 12m completo", f"{value_coverage.get('complete_dy_12m', 0)}/{value_coverage.get('universe', 0)}")
+        pvp_matches = sum(bool(row.get("pvp_pass")) for row in value_rows)
+        coverage_cols[2].metric(f"P/VP < {pvp_limit:.2f}", pvp_matches)
+        coverage_cols[3].metric("Atendem aos filtros", value_coverage.get("eligible", 0))
+
+        filter_cols = st.columns([1, 2])
+        segment_options = ["Todos os segmentos"] + sorted({str(row.get("segment")) for row in value_rows if row.get("segment")})
+        selected_segment = filter_cols[0].selectbox(
+            "Segmento", segment_options, key="terminal_b3_fii_value_segment",
+        )
+        result_options = ["Todos", "Atende aos filtros", "Revisar dados", "Não atende"]
+        selected_result = filter_cols[1].selectbox(
+            "Resultado", result_options, key="terminal_b3_fii_value_result",
+        )
+        filtered_value_rows = [
+            row for row in value_rows
+            if (selected_segment == "Todos os segmentos" or row.get("segment") == selected_segment)
+            and (
+                selected_result == "Todos"
+                or (selected_result == "Atende aos filtros" and row.get("eligible"))
+                or (selected_result == "Revisar dados" and str(row.get("screening", "")).startswith("Revisar"))
+                or (selected_result == "Não atende" and str(row.get("screening", "")).startswith("Não atende"))
+            )
+        ]
+        filtered_value_rows.sort(key=lambda row: (
+            not bool(row.get("eligible")),
+            row.get("pvp") if row.get("pvp") is not None else float("inf"),
+            -(row.get("dy_12m_market_pct") or 0),
+        ))
+        if filtered_value_rows:
+            fundamental_table = pd.DataFrame([{
+                "Ticker": row.get("symbol", "—"),
+                "Fundo": row.get("name") or row.get("symbol", "—"),
+                "Segmento": row.get("segment") or "—",
+                "Preço": f"R$ {row['price']:.2f}" if row.get("price") is not None else "—",
+                "Data preço": row.get("price_date") or "—",
+                "VPA": f"R$ {row['nav_per_share']:.2f}" if row.get("nav_per_share") is not None else "—",
+                "P/VP": f"{row['pvp']:.2f}" if row.get("pvp") is not None else "—",
+                "DY 12m / preço": f"{row['dy_12m_market_pct']:.2f}%" if row.get("dy_12m_market_pct") is not None else "—",
+                "Meses válidos": f"{row.get('distribution_months_covered', 0)}/12",
+                "Giro mediano 20d": f"R$ {row['turnover_proxy_20d_brl']:,.0f}" if row.get("turnover_proxy_20d_brl") is not None else "—",
+                "Competência CVM": row.get("report_reference_month") or "—",
+                "Entrega CVM": row.get("report_submission_date") or "—",
+                "Qualidade": row.get("data_quality") or "—",
+                "Screening": row.get("screening") or "—",
+            } for row in filtered_value_rows])
+            st.dataframe(fundamental_table, hide_index=True, use_container_width=True)
+        else:
+            st.info("Não há fundos para os filtros selecionados nesta carga.")
+
+        st.caption(
+            "P/VP = última cotação disponível ÷ valor patrimonial por cota do informe CVM mais recente. "
+            "DY 12m = soma estimada dos rendimentos mensais declarados nos últimos 12 informes ÷ cotação; "
+            "amortizações ficam fora. A série exige 12 meses completos e o VPA do mês anterior para reconstruir cada rendimento. "
+            "Base fundamentalista mensal, não cotação ao vivo. Fundamentos: CVM (ODbL); mapeamento ticker/CNPJ: Lummios (CC BY 4.0)."
+        )
 
     st.markdown("### Destaques por ativo")
     filter_cols = st.columns(2)
