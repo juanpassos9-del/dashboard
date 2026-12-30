@@ -1,6 +1,12 @@
 from datetime import datetime, timedelta, timezone
 
-from execution.di_curve import di_curve_representatives, extract_di_contracts
+from execution.di_curve import (
+    di_curve_history_references,
+    di_curve_representatives,
+    extract_di_contracts,
+    make_di_curve_history_snapshot,
+    merge_di_curve_history,
+)
 
 
 NOW = datetime(2026, 10, 12, 12, 0, tzinfo=timezone.utc)
@@ -73,3 +79,41 @@ def test_invalid_and_expired_rows_are_excluded():
     result = extract_di_contracts({"contracts": rows}, now=NOW)
 
     assert [row["symbol"] for row in result] == ["DI1F28"]
+
+
+def test_curve_history_snapshot_keeps_only_fresh_contracts():
+    source = {"di_curve": [
+        {**_contract(0, age_minutes=5), "maturity": "2027-01-01"},
+        {**_contract(1, age_minutes=45), "maturity": "2027-02-01"},
+    ]}
+
+    snapshot = make_di_curve_history_snapshot(source, captured_at=NOW)
+
+    assert snapshot is not None
+    assert [row["symbol"] for row in snapshot["contracts"]] == [_contract(0)["symbol"]]
+    assert snapshot["date"] == "2026-10-12"
+
+
+def test_curve_history_replaces_day_and_selects_prior_day_and_prior_week():
+    def snapshot(day: str, time: str, rate: float) -> dict:
+        return {
+            "date": day,
+            "captured_at": f"{day}T{time}:00+00:00",
+            "contracts": [{"symbol": "DI1F27", "rate": rate}],
+        }
+
+    history = {}
+    for item in (
+        snapshot("2026-10-02", "18:00", 12.1),
+        snapshot("2026-10-09", "18:00", 12.4),
+        snapshot("2026-10-12", "10:00", 12.6),
+        snapshot("2026-10-12", "15:00", 12.7),
+    ):
+        history = merge_di_curve_history(history, item)
+
+    prior_day, prior_week = di_curve_history_references(history, as_of=NOW.date())
+
+    assert len(history["snapshots"]) == 3
+    assert prior_day["date"] == "2026-10-09"
+    assert prior_day["contracts"][0]["rate"] == 12.4
+    assert prior_week["date"] == "2026-10-09"

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import math
 import re
 from typing import Any
@@ -140,3 +140,99 @@ def di_curve_representatives(contracts: list[dict[str, Any]], *, fresh_only: boo
         return {}
     indexes = {"front": 0, "middle": len(rows) // 2, "long": len(rows) - 1}
     return {name: rows[index] for name, index in indexes.items()}
+
+
+def make_di_curve_history_snapshot(
+    source: Any,
+    *,
+    captured_at: datetime | None = None,
+) -> dict[str, Any] | None:
+    """Compact the fresh DI observations in a market snapshot for daily history."""
+    captured_at = captured_at or datetime.now(timezone.utc)
+    if captured_at.tzinfo is None:
+        captured_at = captured_at.replace(tzinfo=timezone.utc)
+    captured_at = captured_at.astimezone(timezone.utc)
+    contracts = extract_di_contracts(source, now=captured_at)
+    fresh = [
+        {
+            "symbol": row["symbol"],
+            "maturity_date": row.get("maturity_date"),
+            "rate": row["rate"],
+            "source_timestamp": row.get("source_timestamp"),
+        }
+        for row in contracts
+        if row.get("market_status") == "fresh"
+    ]
+    if not fresh:
+        return None
+    metadata = source.get("metadata") if isinstance(source, dict) else {}
+    di_metadata = (metadata or {}).get("di_futuro_br") or {}
+    return {
+        "date": captured_at.astimezone(BR_TZ).date().isoformat(),
+        "captured_at": captured_at.isoformat(),
+        "source": di_metadata.get("source") or "InfoMoney DI",
+        "contracts": fresh,
+    }
+
+
+def merge_di_curve_history(
+    history: Any,
+    snapshot: dict[str, Any],
+    *,
+    retention_days: int = 45,
+) -> dict[str, Any]:
+    """Keep the newest valid curve snapshot for each local trading date."""
+    existing = history.get("snapshots", []) if isinstance(history, dict) else []
+    by_date: dict[str, dict[str, Any]] = {}
+    for item in existing if isinstance(existing, list) else []:
+        if not isinstance(item, dict) or not item.get("date") or not isinstance(item.get("contracts"), list):
+            continue
+        try:
+            date.fromisoformat(str(item["date"]))
+        except ValueError:
+            continue
+        day_key = str(item["date"])
+        previous = by_date.get(day_key)
+        if previous is None or str(item.get("captured_at") or "") >= str(previous.get("captured_at") or ""):
+            by_date[day_key] = item
+    day = str(snapshot.get("date") or "")
+    if day:
+        previous = by_date.get(day)
+        if previous is None or str(snapshot.get("captured_at") or "") >= str(previous.get("captured_at") or ""):
+            by_date[day] = snapshot
+    if by_date:
+        latest_day = max(date.fromisoformat(key) for key in by_date)
+        cutoff = latest_day - timedelta(days=max(1, retention_days))
+        by_date = {key: value for key, value in by_date.items() if date.fromisoformat(key) >= cutoff}
+    return {
+        "schema_version": "di_curve_history_v1",
+        "updated_at": snapshot.get("captured_at"),
+        "snapshots": [by_date[key] for key in sorted(by_date)],
+    }
+
+
+def di_curve_history_references(
+    history: Any,
+    *,
+    as_of: date,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Return the latest prior trading day and latest snapshot from the prior ISO week."""
+    snapshots = history.get("snapshots", []) if isinstance(history, dict) else []
+    parsed: list[tuple[date, dict[str, Any]]] = []
+    for item in snapshots if isinstance(snapshots, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("contracts"), list):
+            continue
+        try:
+            parsed.append((date.fromisoformat(str(item.get("date"))), item))
+        except (TypeError, ValueError):
+            continue
+
+    prior_day = [item for day, item in parsed if day < as_of]
+    current_week_start = as_of - timedelta(days=as_of.weekday())
+    previous_week_start = current_week_start - timedelta(days=7)
+    previous_week_end = current_week_start - timedelta(days=1)
+    prior_week = [item for day, item in parsed if previous_week_start <= day <= previous_week_end]
+    return (
+        max(prior_day, key=lambda item: str(item.get("date"))) if prior_day else None,
+        max(prior_week, key=lambda item: str(item.get("date"))) if prior_week else None,
+    )

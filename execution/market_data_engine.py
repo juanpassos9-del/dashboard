@@ -155,11 +155,23 @@ def normalize_market_snapshot(payload: dict[str, Any], now: datetime | None = No
 
 def collect_and_publish_market_snapshot(client=None) -> dict[str, Any]:
     from execution.app_state_sync import get_service_client, sync_app_state_value
+    from execution.di_curve import make_di_curve_history_snapshot, merge_di_curve_history
     from execution.fetch_global_markets import fetch_global_data
 
     raw = fetch_global_data(save_file=False)
     if not raw:
         raise RuntimeError("Coletor de cotações não retornou dados; snapshot anterior preservado.")
     snapshot = normalize_market_snapshot(raw)
-    sync_app_state_value("mercados_globais", snapshot, client or get_service_client())
+    db = client or get_service_client()
+    sync_app_state_value("mercados_globais", snapshot, db)
+    try:
+        curve_snapshot = make_di_curve_history_snapshot(snapshot)
+        if curve_snapshot:
+            response = db.table("app_state").select("value").eq("key", "di_curve_history").limit(1).execute()
+            history = response.data[0]["value"] if response.data else {}
+            updated_history = merge_di_curve_history(history, curve_snapshot)
+            sync_app_state_value("di_curve_history", updated_history, db)
+    except Exception as exc:
+        # Historical persistence must not take down the primary quote publisher.
+        print(f"[WARN] DI curve history was not persisted: {exc}")
     return snapshot

@@ -21,6 +21,7 @@ APP_STATE_ALLOWED_KEYS = {
     "calendario_economico",
     "calendario_economico_historico",
     "dados_mercado",
+    "di_curve_history",
     "financial_juice_news",
     "fluxo_estrangeiro_b3",
     "manual_trades",

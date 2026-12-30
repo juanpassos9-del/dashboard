@@ -9423,10 +9423,59 @@ def pagina_renda_fixa_br():
     st.caption("Taxas anualizadas (% a.a.) · cada ponto representa um contrato futuro DI vigente.")
     if curve_rows:
         import plotly.graph_objects as go
+        from execution.di_curve import di_curve_history_references
 
         x_values = [pd.to_datetime(item["maturity"]) for item in curve_rows]
         rates = [item["rate"] for item in curve_rows]
-        floor = min(rates) - 0.25
+        local_today = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+        curve_history = fetch_app_state_cached("di_curve_history") or {}
+        previous_day_curve, previous_week_curve = di_curve_history_references(curve_history, as_of=local_today)
+        historical_traces = []
+        historical_values = []
+        for history_snapshot, trace_name, color, dash_style in (
+            (previous_day_curve, "Pregão anterior", "#58B8FF", "dash"),
+            (previous_week_curve, "Semana anterior", "#FFB84D", "dot"),
+        ):
+            if not history_snapshot:
+                continue
+            historical_by_symbol = {
+                str(item.get("symbol")): item
+                for item in history_snapshot.get("contracts", [])
+                if isinstance(item, dict) and item.get("symbol")
+            }
+            matched = [
+                (current, historical_by_symbol[str(current["symbol"])])
+                for current in curve_rows
+                if str(current["symbol"]) in historical_by_symbol
+            ]
+            if not matched:
+                continue
+            history_rates = [float(previous["rate"]) for _, previous in matched]
+            historical_values.extend(history_rates)
+            historical_traces.append((
+                trace_name,
+                go.Scatter(
+                    x=[pd.to_datetime(current["maturity"]) for current, _ in matched],
+                    y=history_rates,
+                    mode="lines+markers",
+                    name=trace_name,
+                    line={"color": color, "width": 2, "dash": dash_style},
+                    marker={"color": color, "size": 5, "symbol": "circle-open"},
+                    customdata=[[
+                        current["symbol"],
+                        (float(current["rate"]) - float(previous["rate"])) * 100,
+                        previous.get("source_timestamp") or "sem horário informado",
+                    ] for current, previous in matched],
+                    hovertemplate=(
+                        "<b>%{customdata[0]}</b><br>Vencimento %{x|%d/%m/%Y}"
+                        "<br>Taxa histórica %{y:.3f}% a.a."
+                        "<br>Diferença para atual %{customdata[1]:+.1f} bps"
+                        "<br>Último negócio registrado %{customdata[2]}<extra>%{fullData.name}</extra>"
+                    ),
+                ),
+                len(matched),
+            ))
+        floor = min(rates + historical_values) - 0.25
         tick_indices = list(range(0, len(curve_rows), max(1, len(curve_rows) // 8)))
         figure = go.Figure()
         figure.add_trace(go.Scatter(
@@ -9441,21 +9490,26 @@ def pagina_renda_fixa_br():
             x=x_values,
             y=rates,
             mode="lines+markers",
-            name="Curva vigente",
+            name="Atual",
             line={"color": "#48D2AB", "width": 3, "shape": "linear"},
             marker={"color": "#48D2AB", "size": 6, "line": {"color": "#0B1220", "width": 1}},
             fill="tonexty",
             fillcolor="rgba(72, 210, 171, 0.10)",
+            showlegend=True,
             customdata=[[item["symbol"], item["last_trade"], item["source"]] for item in curve_rows],
             hovertemplate="<b>%{customdata[0]}</b><br>Vencimento %{x|%d/%m/%Y}<br>Taxa %{y:.3f}% a.a.<br>Último negócio %{customdata[1]}<br>Fonte %{customdata[2]}<extra></extra>",
         ))
+        for _, trace, _ in historical_traces:
+            figure.add_trace(trace)
+        plotted_rates = rates + historical_values
         figure.update_layout(
-            height=390,
-            margin={"l": 12, "r": 14, "t": 22, "b": 38},
+            height=410,
+            margin={"l": 12, "r": 14, "t": 36, "b": 38},
             paper_bgcolor="rgba(0,0,0,0)",
             plot_bgcolor="#0B1220",
             font={"color": "#CBD5E1", "family": "Arial, sans-serif", "size": 11},
-            showlegend=False,
+            showlegend=True,
+            legend={"orientation": "h", "y": 1.12, "x": 0},
             hovermode="x",
             xaxis={
                 "title": "Vencimentos",
@@ -9469,7 +9523,7 @@ def pagina_renda_fixa_br():
             },
             yaxis={
                 "title": "% ao ano",
-                "range": [floor, max(rates) + 0.25],
+                "range": [floor, max(plotted_rates) + 0.25],
                 "ticksuffix": "%",
                 "showgrid": True,
                 "gridcolor": "#1C2938",
@@ -9480,7 +9534,26 @@ def pagina_renda_fixa_br():
         st.plotly_chart(figure, use_container_width=True, config={"displayModeBar": False})
         curve_updated = di_payload.get("updated_at")
         curve_source = di_payload.get("source", "DI Futuro")
-        st.caption(f"Fonte: {curve_source} · snapshot {curve_updated or 'sem horário informado'} · {len(curve_rows)} vencimentos plotados")
+        comparison_summary = " · ".join(
+            f"{name}: {count} contratos alinhados"
+            for name, _, count in historical_traces
+        )
+        st.caption(
+            f"Fonte: {curve_source} · snapshot {curve_updated or 'sem horário informado'} · "
+            f"{len(curve_rows)} vencimentos atuais"
+            + (f" · {comparison_summary}" if comparison_summary else "")
+        )
+        plotted_names = {name for name, _, _ in historical_traces}
+        if "Pregão anterior" not in plotted_names or "Semana anterior" not in plotted_names:
+            missing_periods = []
+            if "Pregão anterior" not in plotted_names:
+                missing_periods.append("pregão anterior")
+            if "Semana anterior" not in plotted_names:
+                missing_periods.append("semana anterior")
+            st.info(
+                "Histórico comparável ainda indisponível para " + " e ".join(missing_periods)
+                + ". As linhas aparecem quando houver snapshots reais com contratos coincidentes; sem reconstrução ou valores estimados."
+            )
         try:
             updated_dt = datetime.fromisoformat(str(curve_updated).replace("Z", "+00:00"))
             if updated_dt.tzinfo is None:
