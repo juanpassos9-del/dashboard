@@ -31,6 +31,19 @@ def test_accepts_wrapped_calendar_and_skips_invalid_records():
     assert events[0]["event"] == "Valid"
 
 
+def test_includes_us_and_brazil_date_only_releases_with_unknown_time():
+    now = datetime(2026, 10, 5, 8, 30, tzinfo=ZoneInfo("America/Sao_Paulo"))
+    events = select_upcoming_calendar_events([
+        {"date": "2026-10-05", "time": "", "currency": "BRL", "event": "Release time pending", "impact": "HIGH"},
+        {"date": "2026-10-05", "time": "10:00", "currency": "USD", "event": "CPI", "impact": "HIGH"},
+        {"date": "2026-10-05", "time": "10:30", "currency": "EUR", "event": "Euro event", "impact": "HIGH"},
+    ], now=now, currencies={"USD", "BRL"})
+
+    assert [event["event"] for event in events] == ["CPI", "Release time pending"]
+    assert events[1]["time"] == "A DEFINIR"
+    assert events[1]["time_known"] is False
+
+
 def test_reports_overlapping_new_york_europe_and_brazil_sessions():
     now = datetime(2026, 10, 5, 11, 0, tzinfo=ZoneInfo("America/Sao_Paulo"))
 

@@ -43,8 +43,9 @@ def select_upcoming_calendar_events(
     calendar_data: Any,
     now: datetime | None = None,
     limit: int = 12,
+    currencies: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Return future calendar events in Brasilia time with fields safe to serialize."""
+    """Return future events in Brasilia time, including releases without a set time."""
     if isinstance(calendar_data, dict):
         calendar_data = calendar_data.get("events") or calendar_data.get("value") or []
     if not isinstance(calendar_data, list):
@@ -57,22 +58,27 @@ def select_upcoming_calendar_events(
         current = current.astimezone(BR_TZ)
 
     events = []
+    allowed_currencies = {str(value).upper() for value in currencies} if currencies is not None else MARKET_CURRENCIES
     for event in calendar_data:
         if not isinstance(event, dict):
             continue
         date_value = str(event.get("date", ""))[:10]
-        time_value = str(event.get("time", ""))[:5]
-        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_value) or not re.fullmatch(r"\d{2}:\d{2}", time_value):
+        time_value = str(event.get("time") or "")[:5]
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_value):
             continue
+        time_known = bool(re.fullmatch(r"\d{2}:\d{2}", time_value))
+        if time_value and not time_known:
+            continue
+        sort_time = time_value if time_known else "23:59"
         try:
-            event_time = datetime.strptime(f"{date_value} {time_value}", "%Y-%m-%d %H:%M").replace(tzinfo=BR_TZ)
+            event_time = datetime.strptime(f"{date_value} {sort_time}", "%Y-%m-%d %H:%M").replace(tzinfo=BR_TZ)
         except ValueError:
             continue
         if event_time < current:
             continue
 
         currency = str(event.get("currency", "")).upper()[:5]
-        if currency not in MARKET_CURRENCIES:
+        if currency not in allowed_currencies:
             continue
         impact = str(event.get("impact", "LOW")).upper()
         if impact not in {"HIGH", "MEDIUM", "LOW"}:
@@ -80,7 +86,8 @@ def select_upcoming_calendar_events(
         events.append({
             "timestamp": int(event_time.timestamp()),
             "date": date_value,
-            "time": time_value,
+            "time": time_value if time_known else "A DEFINIR",
+            "time_known": time_known,
             "currency": currency,
             "event": str(event.get("event") or "Evento econômico")[:180],
             "impact": impact,

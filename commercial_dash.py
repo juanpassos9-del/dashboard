@@ -141,6 +141,8 @@ APP_STATE_ALLOWED_KEYS = {
     "boletim_focus",
     "b3_settlements",
     "calendario_economico",
+    "calendario_economico_oficial_us",
+    "calendario_economico_status",
     "dados_mercado",
     "di_curve_history",
     "financial_juice_news",
@@ -20815,8 +20817,17 @@ def pagina_painel_controle():
             exec_path = os.path.abspath(os.path.join(os.path.dirname(__file__), 'execution'))
             if exec_path not in sys.path: sys.path.append(exec_path)
             
-            from fetch_calendar import fetch_economic_calendar
-            run_update_task("Calendário Econômico", fetch_economic_calendar, "calendario_economico", "✅ Calendário Econômico atualizado!")
+            from execution.economic_calendar_pipeline import merge_calendar_snapshot_events
+            def fetch_calendar_snapshot():
+                cached_events = fetch_app_state_cached("calendario_economico") or []
+                live_events = fetch_investing_calendar_live() or []
+                refreshed_at = datetime.now(ZoneInfo("America/Sao_Paulo")).isoformat(timespec="seconds")
+                merged_events = merge_calendar_snapshot_events([*cached_events, *live_events], refreshed_at)
+                return [
+                    event for event in merged_events
+                    if str(event.get("currency") or "").upper() in {"USD", "BRL"}
+                ]
+            run_update_task("Calendário Econômico", fetch_calendar_snapshot, "calendario_economico", "✅ Calendário Econômico atualizado!")
             
             from fetch_foreign_flow import fetch_foreign_flow, save_flow_data
             def fetch_and_save_flow():
@@ -21659,7 +21670,7 @@ def get_sidebar_clock_calendar_events():
                 continue
     from execution.market_clock import select_upcoming_calendar_events
 
-    events = select_upcoming_calendar_events(calendar_data, limit=12)
+    events = select_upcoming_calendar_events(calendar_data, limit=12, currencies={"USD", "BRL"})
     for event in events:
         event["event"] = html.escape(event["event"], quote=True)
         event["icon"] = html.escape(event["icon"], quote=True)
@@ -21667,11 +21678,15 @@ def get_sidebar_clock_calendar_events():
     return events
 
 
+@st.fragment(run_every=300)
 def sidebar_clock():
     from execution.market_clock import MARKET_SESSION_SCHEDULES
 
     calendar_json = json.dumps(get_sidebar_clock_calendar_events(), ensure_ascii=False)
     calendar_json = calendar_json.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    calendar_status = fetch_app_state_cached("calendario_economico_status") or {}
+    calendar_status_json = json.dumps(calendar_status, ensure_ascii=False)
+    calendar_status_json = calendar_status_json.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     sessions_json = json.dumps(MARKET_SESSION_SCHEDULES, ensure_ascii=False)
     clock_html = """
         <div class="clock-card">
@@ -21686,6 +21701,7 @@ def sidebar_clock():
             <div id="tts-clock-sessions" class="clock-session-list"></div>
           </div>
           <div id="tts-clock-events" class="clock-events"></div>
+          <div id="tts-clock-calendar-status" class="clock-calendar-status"></div>
         </div>
         <style>
           html, body { margin:0; padding:0; background:transparent; overflow:hidden; font-family:Inter, "Segoe UI", Arial, sans-serif; }
@@ -21721,10 +21737,12 @@ def sidebar_clock():
           .clock-calendar-meta { color:#7DD3FC; font-size:.61rem; font-weight:900; margin-left:5px; }
           .clock-calendar-name { display:block; color:#E2E8F0; font-size:.66rem; line-height:1.2; font-weight:750; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:3px; }
           .clock-calendar-countdown { color:#38BDF8; font-size:.59rem; font-weight:950; white-space:nowrap; }
+          .clock-calendar-status { color:#94A3B8; font-size:.55rem; line-height:1.3; margin:4px 2px 0; }
         </style>
         <script>
           const tz = "America/Sao_Paulo";
           const calendarEvents = __CLOCK_CALENDAR_EVENTS__;
+          const calendarStatus = __CLOCK_CALENDAR_STATUS__;
           const marketSessions = __MARKET_SESSION_SCHEDULES__;
           const sessions = [
             { time: "09:00", label: "Abertura BR" },
@@ -21828,6 +21846,15 @@ def sidebar_clock():
           function renderClockEvents(nowMin, now) {
             return renderEvents(nowMin) + `<div class="clock-calendar-head">Próximo evento econômico</div>` + renderNextCalendarEvent(now);
           }
+          function renderCalendarStatus() {
+            if (!calendarStatus || !calendarStatus.updated_at) return "Calendário USD/BRL · aguardando coleta";
+            const stamp = calendarStatus.state === "stale" || calendarStatus.state === "offline"
+              ? (calendarStatus.last_success_at || calendarStatus.updated_at)
+              : calendarStatus.updated_at;
+            const time = new Date(stamp).toLocaleTimeString("pt-BR", { timeZone: tz, hour: "2-digit", minute: "2-digit" });
+            const state = calendarStatus.state === "ok" ? "atualizado" : (calendarStatus.state === "degraded" ? "fonte alternativa" : "último snapshot");
+            return `Calendário USD/BRL · ${state} ${time} · ${calendarStatus.source || "fonte pública"}`;
+          }
           function tickClock() {
             const now = new Date();
             const p = partsInSaoPaulo(now);
@@ -21835,14 +21862,16 @@ def sidebar_clock():
             document.getElementById("tts-clock-date").textContent = dateFmt.format(now).replace(".", "");
             document.getElementById("tts-clock-sessions").innerHTML = renderCurrentSessions(now);
             document.getElementById("tts-clock-events").innerHTML = renderClockEvents(minutesNow(p), now);
+            document.getElementById("tts-clock-calendar-status").textContent = renderCalendarStatus();
           }
           tickClock();
           setInterval(tickClock, 1000);
         </script>
         """
     clock_html = clock_html.replace("__CLOCK_CALENDAR_EVENTS__", calendar_json)
+    clock_html = clock_html.replace("__CLOCK_CALENDAR_STATUS__", calendar_status_json)
     clock_html = clock_html.replace("__MARKET_SESSION_SCHEDULES__", sessions_json)
-    components.html(clock_html, height=380)
+    components.html(clock_html, height=400)
 
 auth_user = require_authenticated_user()
 auth_persistence_warning = st.session_state.pop("auth_persistence_warning", None)

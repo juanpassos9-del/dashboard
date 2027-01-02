@@ -11,7 +11,8 @@ BR_TZ = ZoneInfo("America/Sao_Paulo")
 PLACEHOLDERS = {"", "---", "-", "n/a", "none"}
 MERGED_FIELDS = (
     "actual", "forecast", "previous", "impact", "bull_count", "source", "currency", "event", "time",
-    "official_release", "reference_period", "source_url", "release_id", "research_id", "research",
+    "revised_previous", "provider_event_id", "official_release", "reference_period", "source_url",
+    "release_id", "research_id", "research", "unit", "multiplier", "digits",
 )
 
 

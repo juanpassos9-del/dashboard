@@ -3,6 +3,7 @@ from zoneinfo import ZoneInfo
 
 from execution import fetch_calendar
 from execution.fetch_calendar import _parse_biquote_calendar
+from execution.fetch_official_us_calendar import parse_bea_ics, parse_fed_calendar
 from execution.summary_calendar import (
     apply_summary_calendar_scenario_history,
     filter_summary_calendar_events,
@@ -53,6 +54,41 @@ def test_calendar_range_accepts_multiple_country_ids(monkeypatch):
 
     assert rows == [{"date": "2026-12-01"}]
     assert captured["country_ids"] == ["5", "32"]
+
+
+def test_parses_official_bea_ics_into_brasilia_time_without_filling_values():
+    payload = "\r\n".join([
+        "BEGIN:VCALENDAR",
+        "BEGIN:VEVENT",
+        "SUMMARY:Gross Domestic Product, First Quarter",
+        "DTSTART;VALUE=DATE-TIME:20270128T133000Z",
+        "UID:bea-gdp-2027q1",
+        "END:VEVENT",
+        "END:VCALENDAR",
+    ])
+
+    rows = parse_bea_ics(payload, today=date(2027, 1, 2))
+
+    assert len(rows) == 1
+    assert rows[0]["date"] == "2027-01-28"
+    assert rows[0]["time"] == "10:30"
+    assert rows[0]["currency"] == "USD"
+    assert rows[0]["actual"] == rows[0]["forecast"] == rows[0]["previous"] == "---"
+
+
+def test_parses_fed_meetings_and_marks_strategy_meeting_separately():
+    html = """
+    <h4><a>2027 FOMC Meetings</a></h4>
+    <div class="fomc-meeting"><div class="fomc-meeting__month">January</div><div class="fomc-meeting__date">26-27</div></div>
+    <div class="fomc-meeting"><div class="fomc-meeting__month">October</div><div class="fomc-meeting__date">26-27</div><div>Monetary Policy Strategy Meeting</div></div>
+    """
+
+    rows = parse_fed_calendar(html, today=date(2027, 1, 2))
+
+    assert rows[0]["date"] == "2027-01-26"
+    assert rows[0]["time"] == ""
+    assert rows[0]["event"] == "FOMC · reunião de política monetária"
+    assert rows[1]["event"] == "FOMC · reunião de estratégia"
 
 
 def test_sunday_preview_shows_the_next_calendar_week():

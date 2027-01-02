@@ -6,7 +6,6 @@ from supabase import create_client, Client
 from execution.rtd_gateway import RTDGateway
 from execution.fetch_global_markets import fetch_global_data
 from execution.ai_analyst import generate_macro_insight
-from execution.fetch_calendar import fetch_economic_calendar
 from execution.market_report import generate_market_report
 from execution.logger_setup import setup_logger
 from execution.fetch_financial_juice import fetch_financial_juice_news
@@ -37,7 +36,6 @@ class TerminalBridge:
         self.file_path = "dados_mercado.json"
         self.last_global_fetch = 0
         self.last_ai_fetch = 0
-        self.last_calendar_fetch = 0
         self.last_report_fetch = 0
         self.last_reconnect_attempt = 0
         self.last_news_fetch = 0
@@ -122,14 +120,6 @@ class TerminalBridge:
                         with open("market_report_daily.json", "r", encoding="utf-8") as f:
                             self.sync_to_app_state("market_report_daily", json.load(f))
                     self.last_report_fetch = current_time
-
-                # 4. Busca Calendário (1 hora)
-                if current_time - self.last_calendar_fetch > 3600:
-                    self.run_task("Calendário Econômico", fetch_economic_calendar)
-                    if os.path.exists("calendario_economico.json"):
-                        with open("calendario_economico.json", "r", encoding="utf-8") as f:
-                            self.sync_to_app_state("calendario_economico", json.load(f))
-                    self.last_calendar_fetch = current_time
 
                 # 6. Busca noticias do Financial Juice (5 segundos; a fonte possui throttle interno)
                 if current_time - self.last_news_fetch > 5:

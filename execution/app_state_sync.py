@@ -20,6 +20,8 @@ APP_STATE_ALLOWED_KEYS = {
     "b3_settlements",
     "calendario_economico",
     "calendario_economico_historico",
+    "calendario_economico_oficial_us",
+    "calendario_economico_status",
     "dados_mercado",
     "di_curve_history",
     "financial_juice_news",

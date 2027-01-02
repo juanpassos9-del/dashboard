@@ -232,8 +232,10 @@ def _parse_biquote_calendar(payload):
             "source": "biquote",
             "actual_source": "biquote" if item.get("actual") is not None else "",
             "forecast_source": "biquote" if item.get("forecast") is not None else "",
+            "revised_previous": _format_biquote_calendar_value(item.get("revisedPrevious"), unit, multiplier, digits),
             "source_url": str(item.get("sourceUrl") or ""),
             "provider_event_id": str(item.get("id") or ""),
+            "event_type": str(item.get("type") or ""),
             "unit": unit,
             "multiplier": multiplier,
             "digits": digits,
@@ -243,11 +245,16 @@ def _parse_biquote_calendar(payload):
     return events
 
 
-def _fetch_biquote_calendar():
-    """Fetch public calendar observations as a documented fallback to Investing."""
+def _fetch_biquote_calendar(date_from=None, date_to=None):
+    """Fetch public US/Brazil calendar events for an explicit date window."""
+    params = {"countries": "US,BR", "limit": 500}
+    if date_from:
+        params["from"] = str(date_from)
+    if date_to:
+        params["to"] = str(date_to)
     response = requests.get(
         "https://biquote.io/api/calendar",
-        params={"countries": "US,BR", "limit": 500},
+        params=params,
         timeout=15,
     )
     response.raise_for_status()
