@@ -1692,6 +1692,35 @@ def load_bloomberg_news_feed(refresh_nonce: int = 0):
         warnings.append(f"News API indisponivel: {e}")
         mark_source("News API", "stale", message=str(e), source="News API")
 
+    try:
+        from execution.news_macro_hub import macro_hub_items_for_live_feed
+
+        macro_hub = get_macro_news_hub_cached("macro_news_hub_v3") or {}
+        macro_items = macro_hub_items_for_live_feed(macro_hub)
+        if macro_items:
+            news_list.extend(macro_items)
+            news_sources.append("Mural Macro")
+            macro_stale = bool(macro_hub.get("stale"))
+            mark_source(
+                "Mural Macro",
+                "stale" if macro_stale else "ok",
+                message=(
+                    f"RSS, Google News e GDELT; snapshot {macro_hub.get('updated_at', 'sem horario')}"
+                    if not macro_stale
+                    else "Exibindo o ultimo snapshot disponivel do Mural Macro."
+                ),
+                rows=len(macro_items),
+                source="Mural Macro",
+            )
+            if macro_stale:
+                warnings.append("Mural Macro indisponivel; exibindo seu ultimo snapshot.")
+        else:
+            warnings.append("Mural Macro sem manchetes disponiveis nesta coleta.")
+            mark_source("Mural Macro", "error", message="Nenhuma manchete disponivel.", rows=0, source="Mural Macro")
+    except Exception as e:
+        warnings.append(f"Mural Macro indisponivel no feed: {e}")
+        mark_source("Mural Macro", "error", message=str(e), source="Mural Macro")
+
     normalized_news = []
     for raw_item in news_list:
         if not isinstance(raw_item, dict):

@@ -533,6 +533,34 @@ def build_macro_news_hub(limit: int = 24, max_age_hours: int = 24, force: bool =
     return payload
 
 
+def macro_hub_items_for_live_feed(hub: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Adapt macro-hub headlines to the shared sidebar/live-feed schema."""
+    if not isinstance(hub, dict):
+        return []
+
+    rows = []
+    for raw_item in hub.get("items", []):
+        if not isinstance(raw_item, dict):
+            continue
+        item = dict(raw_item)
+        title = _clean_text(item.get("title") or item.get("title_en") or item.get("title_pt"))
+        if not title:
+            continue
+        summary = _clean_text(item.get("summary") or item.get("description"))
+        item["title"] = title
+        item["title_en"] = title
+        item["summary"] = "" if summary == title else summary
+        item["description"] = item["summary"]
+        item["source"] = _clean_text(item.get("source")) or "Mural Macro"
+        item["sources"] = list(dict.fromkeys(
+            [str(source).strip() for source in item.get("sources", []) if str(source).strip()]
+            + [item["source"]]
+        )) if isinstance(item.get("sources"), list) else [item["source"]]
+        item["feed_group"] = "Mural Macro"
+        rows.append(item)
+    return rows
+
+
 def _local_news_summary(item: dict[str, Any]) -> str:
     title = html.unescape(_clean_text(str(item.get("title", ""))))
     snippet = html.unescape(_clean_text(str(item.get("summary", ""))))

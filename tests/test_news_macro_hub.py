@@ -18,6 +18,7 @@ from execution.news_macro_hub import (
     _parallel_collect,
     build_macro_news_hub,
     generate_daily_macro_briefing,
+    macro_hub_items_for_live_feed,
     translate_macro_news_items,
 )
 
@@ -153,6 +154,23 @@ def test_macro_hub_refreshes_cache_created_before_oilprice_was_added(monkeypatch
     assert result["cache_version"] == CACHE_VERSION
     assert result["items"][0]["source"] == "OilPrice"
     assert result["items"][0]["id"] == "oilprice-1"
+
+
+def test_macro_hub_items_adapt_to_shared_sidebar_feed_schema():
+    rows = macro_hub_items_for_live_feed({"items": [{
+        "id": "macro-1",
+        "title": " Fed holds rates ",
+        "summary": "Policy remains restrictive.",
+        "source": "Federal Reserve",
+        "provider": "RSS",
+        "timestamp": 1_800_000_000,
+    }]})
+
+    assert len(rows) == 1
+    assert rows[0]["title_en"] == "Fed holds rates"
+    assert rows[0]["description"] == "Policy remains restrictive."
+    assert rows[0]["sources"] == ["Federal Reserve"]
+    assert rows[0]["feed_group"] == "Mural Macro"
 
 
 def test_macro_news_art_is_a_deterministic_theme_based_png():
