@@ -1,4 +1,6 @@
 from datetime import datetime, timezone
+from email.utils import format_datetime
+import json
 from types import SimpleNamespace
 
 from PIL import Image
@@ -6,12 +8,14 @@ from io import BytesIO
 
 from execution.macro_news_art import generate_macro_news_art
 from execution.news_macro_hub import (
+    CACHE_VERSION,
     RSS_SOURCES,
     TRANSLATION_CACHE_FILE,
     _classify,
     _fetch_rss,
     _google_news_source,
     _parallel_collect,
+    build_macro_news_hub,
     generate_daily_macro_briefing,
     translate_macro_news_items,
 )
@@ -49,6 +53,69 @@ def test_economist_rss_is_collected_as_credited_headline(monkeypatch):
     assert economist_rows[0]["title"] == "Bond yields are rising everywhere except China"
     assert economist_rows[0]["link"].startswith("https://www.economist.com/")
     assert economist_rows[0]["provider"] == "RSS"
+
+
+def test_oilprice_rss_is_collected_and_classified_as_energy_news(monkeypatch):
+    feed_url = "https://oilprice.com/rss/main"
+    published = format_datetime(datetime.now(timezone.utc))
+    rss = f"""<?xml version='1.0' encoding='UTF-8'?>
+    <rss version='2.0'><channel><item>
+      <title>Oil supply disruption pushes Brent crude higher</title>
+      <description>Oil markets react to a disruption in crude supply.</description>
+      <link>https://oilprice.com/example/oil-supply.html</link>
+      <pubDate>{published}</pubDate>
+    </item></channel></rss>""".encode("utf-8")
+
+    def fake_get(url, **_kwargs):
+        if url != feed_url:
+            raise RuntimeError("not mocked")
+        return SimpleNamespace(
+            content=rss,
+            headers={"content-type": "text/xml"},
+            raise_for_status=lambda: None,
+        )
+
+    monkeypatch.setattr("execution.news_macro_hub.requests.get", fake_get)
+    rows = _fetch_rss(limit_per_source=1)
+
+    oilprice_rows = [row for row in rows if row["source"] == "OilPrice"]
+    assert RSS_SOURCES["OilPrice"] == ("nivel_2", feed_url)
+    assert len(oilprice_rows) == 1
+    classified = _classify(oilprice_rows[0])
+    assert classified is not None
+    assert "Petróleo/Energia" in classified["themes"]
+    assert "Petróleo" in classified["assets"]
+
+
+def test_macro_hub_refreshes_cache_created_before_oilprice_was_added(monkeypatch, tmp_path):
+    cache_file = tmp_path / "news_macro_hub.json"
+    old_snapshot = {
+        "cache_version": CACHE_VERSION - 1,
+        "updated_ts": datetime.now(timezone.utc).timestamp(),
+        "items": [{"id": "old", "title": "Previous snapshot"}],
+    }
+    cache_file.write_text(json.dumps(old_snapshot), encoding="utf-8")
+
+    monkeypatch.setattr("execution.news_macro_hub.CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr("execution.news_macro_hub.CACHE_FILE", str(cache_file))
+    monkeypatch.setattr("execution.news_macro_hub._fetch_rss", lambda: [{
+        "id": "oilprice-1",
+        "source": "OilPrice",
+        "level": "nivel_2",
+        "provider": "RSS",
+        "title": "Oil supply disruption pushes Brent crude higher",
+        "summary": "Oil markets react to a disruption in crude supply.",
+        "link": "https://oilprice.com/example/oil-supply.html",
+        "timestamp": datetime.now(timezone.utc).timestamp(),
+    }])
+    monkeypatch.setattr("execution.news_macro_hub._fetch_google_news", lambda: [])
+    monkeypatch.setattr("execution.news_macro_hub._fetch_gdelt", lambda: [])
+
+    result = build_macro_news_hub()
+
+    assert result["cache_version"] == CACHE_VERSION
+    assert result["items"][0]["source"] == "OilPrice"
+    assert result["items"][0]["id"] == "oilprice-1"
 
 
 def test_macro_news_art_is_a_deterministic_theme_based_png():

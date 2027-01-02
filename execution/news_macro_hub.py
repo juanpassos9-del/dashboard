@@ -32,6 +32,7 @@ TRANSLATION_CACHE_FILE = os.path.join(CACHE_DIR, "macro_news_translation_cache.j
 _TRANSLATION_CACHE_LOCK = Lock()
 GDELT_API_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
 GOOGLE_NEWS_RSS_URL = "https://news.google.com/rss/search"
+CACHE_VERSION = 2
 
 # Keep queries focused to avoid turning the macro hub into a general news feed.
 GOOGLE_NEWS_QUERIES = {
@@ -61,6 +62,7 @@ RSS_SOURCES = {
     "IMF": ("nivel_1", "https://www.imf.org/en/News/rss"),
     "World Bank": ("nivel_1", "https://www.worldbank.org/en/news/all?format=rss"),
     "Investing": ("nivel_2", "https://www.investing.com/rss/news_25.rss"),
+    "OilPrice": ("nivel_2", "https://oilprice.com/rss/main"),
     "CME Group": ("nivel_2", "https://www.cmegroup.com/rss/press-releases.xml"),
     "Nasdaq": ("nivel_2", "https://www.nasdaq.com/feed/rssoutbound?category=Markets"),
     "CoinDesk": ("nivel_2", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
@@ -466,7 +468,12 @@ def _fetch_google_news(limit_per_query: int = 8) -> list[dict[str, Any]]:
 def build_macro_news_hub(limit: int = 24, max_age_hours: int = 24, force: bool = False) -> dict[str, Any]:
     cache = _load_cache()
     now_ts = time.time()
-    if not force and cache.get("items") and now_ts - float(cache.get("updated_ts", 0)) < 900:
+    if (
+        not force
+        and cache.get("cache_version") == CACHE_VERSION
+        and cache.get("items")
+        and now_ts - float(cache.get("updated_ts", 0)) < 900
+    ):
         return cache
 
     fetch_started = perf_counter()
@@ -501,6 +508,7 @@ def build_macro_news_hub(limit: int = 24, max_age_hours: int = 24, force: bool =
         return cache
 
     payload = {
+        "cache_version": CACHE_VERSION,
         "updated_at": datetime.now(BR_TZ).strftime("%d/%m/%Y %H:%M:%S"),
         "updated_ts": now_ts,
         "stale": False,

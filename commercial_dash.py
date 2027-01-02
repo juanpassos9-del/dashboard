@@ -1946,7 +1946,7 @@ def render_high_impact_news_ticker():
 
 
 @st.cache_data(ttl=900, show_spinner=False)
-def get_macro_news_hub_cached(schema_version="macro_news_hub_v1"):
+def get_macro_news_hub_cached(schema_version="macro_news_hub_v2"):
     del schema_version
     from execution.news_macro_hub import build_macro_news_hub
 
@@ -1971,7 +1971,7 @@ def render_macro_news_hub(*, show_briefing: bool = True, max_items: int = 12, he
     from execution.news_macro_hub import translate_macro_news_items
 
     try:
-        hub = get_macro_news_hub_cached("macro_news_hub_v1")
+        hub = get_macro_news_hub_cached("macro_news_hub_v2")
     except Exception as e:
         st.warning(f"Hub de noticias macro indisponivel agora: {e}")
         return
@@ -13036,7 +13036,7 @@ def render_resumo_daily_analysis(calendar_events=None, calendar_today=None):
 
         st.markdown("#### Manchetes que dão contexto")
         try:
-            macro_hub = get_macro_news_hub_cached("macro_news_hub_v1") or {}
+            macro_hub = get_macro_news_hub_cached("macro_news_hub_v2") or {}
             from execution.news_macro_hub import translate_macro_news_items
 
             macro_items = translate_macro_news_items((macro_hub.get("items") or [])[:8])
