@@ -3,6 +3,7 @@ from email.utils import format_datetime
 import json
 from types import SimpleNamespace
 
+import pytest
 from PIL import Image
 from io import BytesIO
 
@@ -85,6 +86,42 @@ def test_oilprice_rss_is_collected_and_classified_as_energy_news(monkeypatch):
     assert classified is not None
     assert "Petróleo/Energia" in classified["themes"]
     assert "Petróleo" in classified["assets"]
+
+
+@pytest.mark.parametrize(("source", "feed_url", "title", "theme"), [
+    ("BLS - CPI", "https://www.bls.gov/feed/cpi.rss", "Inflation cools as consumer prices ease", "Inflação"),
+    ("BLS - Emprego", "https://www.bls.gov/feed/empsit.rss", "Payroll employment and unemployment update", "Atividade"),
+    ("BLS - JOLTS", "https://www.bls.gov/feed/jolts.rss", "Job openings and hires change little", "Atividade"),
+    ("BEA", "https://apps.bea.gov/rss/rss.xml", "Gross domestic product growth revised higher", "Atividade"),
+])
+def test_official_us_economic_feeds_are_collected_and_classified(monkeypatch, source, feed_url, title, theme):
+    published = format_datetime(datetime.now(timezone.utc))
+    rss = f"""<?xml version='1.0' encoding='UTF-8'?>
+    <rss version='2.0'><channel><item>
+      <title>{title}</title>
+      <description>Official economic release for the latest reporting period.</description>
+      <link>{feed_url}/example-release</link>
+      <pubDate>{published}</pubDate>
+    </item></channel></rss>""".encode("utf-8")
+
+    def fake_get(url, **_kwargs):
+        if url != feed_url:
+            raise RuntimeError("not mocked")
+        return SimpleNamespace(
+            content=rss,
+            headers={"content-type": "text/xml"},
+            raise_for_status=lambda: None,
+        )
+
+    monkeypatch.setattr("execution.news_macro_hub.requests.get", fake_get)
+    rows = _fetch_rss(limit_per_source=1)
+    source_rows = [row for row in rows if row["source"] == source]
+
+    assert RSS_SOURCES[source] == ("nivel_1", feed_url)
+    assert len(source_rows) == 1
+    classified = _classify(source_rows[0])
+    assert classified is not None
+    assert theme in classified["themes"]
 
 
 def test_macro_hub_refreshes_cache_created_before_oilprice_was_added(monkeypatch, tmp_path):

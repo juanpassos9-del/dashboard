@@ -32,7 +32,7 @@ TRANSLATION_CACHE_FILE = os.path.join(CACHE_DIR, "macro_news_translation_cache.j
 _TRANSLATION_CACHE_LOCK = Lock()
 GDELT_API_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
 GOOGLE_NEWS_RSS_URL = "https://news.google.com/rss/search"
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 
 # Keep queries focused to avoid turning the macro hub into a general news feed.
 GOOGLE_NEWS_QUERIES = {
@@ -63,6 +63,10 @@ RSS_SOURCES = {
     "World Bank": ("nivel_1", "https://www.worldbank.org/en/news/all?format=rss"),
     "Investing": ("nivel_2", "https://www.investing.com/rss/news_25.rss"),
     "OilPrice": ("nivel_2", "https://oilprice.com/rss/main"),
+    "BLS - CPI": ("nivel_1", "https://www.bls.gov/feed/cpi.rss"),
+    "BLS - Emprego": ("nivel_1", "https://www.bls.gov/feed/empsit.rss"),
+    "BLS - JOLTS": ("nivel_1", "https://www.bls.gov/feed/jolts.rss"),
+    "BEA": ("nivel_1", "https://apps.bea.gov/rss/rss.xml"),
     "CME Group": ("nivel_2", "https://www.cmegroup.com/rss/press-releases.xml"),
     "Nasdaq": ("nivel_2", "https://www.nasdaq.com/feed/rssoutbound?category=Markets"),
     "CoinDesk": ("nivel_2", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
@@ -103,8 +107,8 @@ THEME_RULES = [
     ("Política", ["politics", "political", "politica", "política", "government", "governo", "congress", "congresso", "election", "eleição", "senado", "câmara", "stf", "parliament", "president", "presidente", "trump", "lula"]),
     ("Breaking News", ["breaking", "ultima hora", "última hora", "urgent", "urgente", "just in", "developing story", "live updates"]),
     ("Fed/Juros EUA", ["fed", "fomc", "powell", "treasury", "yield", "rate cut", "rate hike", "bostic", "waller"]),
-    ("Inflação", ["inflation", "cpi", "ppi", "pce", "prices", "breakeven", "inflação", "ipca"]),
-    ("Atividade", ["payroll", "jobs", "unemployment", "pmi", "ism", "gdp", "retail sales", "industrial production"]),
+    ("Inflação", ["inflation", "cpi", "ppi", "pce", "personal consumption expenditures", "prices", "breakeven", "inflação", "ipca"]),
+    ("Atividade", ["payroll", "jobs", "job openings", "employment", "hires", "jolts", "labor force", "labor market", "unemployment", "pmi", "ism", "gdp", "gross domestic product", "personal income", "retail sales", "industrial production"]),
     ("Petróleo/Energia", ["oil", "crude", "brent", "wti", "opec", "gas", "refinery", "energia", "petróleo"]),
     ("China", ["china", "pboc", "yuan", "property", "exports", "imports", "beijing"]),
     ("Brasil", ["brazil", "brasil", "bcb", "copom", "selic", "fiscal", "ibovespa", "petrobras", "vale"]),
@@ -114,9 +118,9 @@ THEME_RULES = [
 ]
 
 ASSET_RULES = [
-    ("US10Y/US30Y", ["fed", "treasury", "yield", "rate", "inflation", "cpi", "pce", "bond"]),
+    ("US10Y/US30Y", ["fed", "treasury", "yield", "rate", "inflation", "cpi", "pce", "bond", "payroll", "employment", "job openings", "labor market", "unemployment"]),
     ("DXY", ["dollar", "fed", "yield", "euro", "yen", "yuan", "fx"]),
-    ("S&P/Nasdaq", ["stocks", "wall street", "nasdaq", "s&p", "risk", "earnings", "tech"]),
+    ("S&P/Nasdaq", ["stocks", "wall street", "nasdaq", "s&p", "risk", "earnings", "tech", "gdp", "growth"]),
     ("Petróleo", ["oil", "crude", "brent", "wti", "opec", "iran", "refinery"]),
     ("Ouro", ["gold", "safe haven", "real yield", "war", "geopolitical"]),
     ("Ibov/USDBRL", ["brazil", "brasil", "bcb", "copom", "selic", "fiscal", "petrobras", "vale"]),
@@ -125,7 +129,7 @@ ASSET_RULES = [
 
 HIGH_IMPACT_TERMS = [
     "fed", "fomc", "powell", "inflation", "cpi", "pce", "payroll", "treasury", "yield",
-    "rate cut", "rate hike", "oil", "opec", "war", "sanction", "tariff", "china",
+    "rate cut", "rate hike", "oil", "opec", "war", "sanction", "tariff", "china", "job openings", "gdp",
     "brazil", "bcb", "copom", "selic", "fiscal", "bitcoin", "etf",
 ]
 
